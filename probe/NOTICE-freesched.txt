@@ -1,0 +1,55 @@
+Third-party provenance notice for the standalone Hexagon v81 HMX v2 probe
+(tools/hexagon-open/probe/yhx_hmx_v2_*, build_hmx_v2.sh, HMX_V2.md) and, since 20 Dec 2026, for the DSP library itself
+(shim/include/HAP_power.h, shim/include/yhx_open.h, shim/yhx_open.c).
+
+Source:
+  Repository: https://github.com/freesilicon/freesched
+  Pinned commit: f4a81683954425d9c8d45e46946c39d39c6c6ea8
+  Files consulted:
+    - src/freehexagon_v81_hmx_skel.c (introduced in 03a205a86568, PR #50, 2026-11-30)
+    - include/freehexagon_v81_hmx_abi.h
+    - proof/sm8850-v81-hmx/PROOF.md
+  Copyright: Copyright 2026 FreeSilicon Contributors
+  License: Apache License 2.0 (SPDX-License-Identifier: Apache-2.0)
+
+Summary of facts used:
+  - Shared power client context (int pwr_ctx = 1, passed as &pwr_ctx) across
+    HAP_power_set requests, and HAP_power_destroy_client(&pwr_ctx) on teardown.
+  - Request buffer: 120 bytes, 8-byte aligned, discriminator at +0x00, union payload at +0x08.
+  - Request types and -fshort-enums payload offsets:
+      * type=3  (apptype):  +0x08=4 (COMPUTE client class)
+      * type=12 (DCVS_v3):  +0x08 set_dcvs_enable, +0x09 dcvs_enable, +0x0a perf_mode,
+                            +0x0b set_latency, +0x0c latency(u32), +0x10 set_core_params,
+                            +0x14..+0x16 corner (7=TURBO_PLUS, 6=TURBO),
+                            +0x24 set_bus_params, +0x28..+0x2a corner,
+                            +0x54 set_sleep_disable, +0x55 sleep_disable
+      * type=2  (HVX):      +0x08 power_up
+      * type=14 (HMX_v2):   +0x08 set_power, +0x09 power_up, +0x0a set_clock,
+                            +0x0b pick_default, +0x0c target_corner(u16),
+                            +0x0e min_corner(u16), +0x10 max_corner(u16),
+                            +0x12 perf_mode(u8, 0=HIGH)
+      * type=13 (HMX v1 fallback): +0x08 power_up
+  - Single-page VTCM parameter: compute_resource_attr_set_vtcm_param_v2(attr, sz, sz, sz)
+    with fallback (attr, sz, 4096, 1 MiB) and compute_resource_attr_set_serialize(attr, 0).
+  - FP16 HMX VTCM tile swizzles (F16Crouton_TCM / weight tile):
+      * act(m, k)  = (((m >> 2) & 7) << 7) | (((m >> 1) & 1) << 6) | ((k & 31) << 1) | (m & 1)
+      * wt(k, n)   = (((k >> 1) & 15) << 6) | ((n & 31) << 1) | (k & 1)
+
+Provenance caveat:
+  freesilicon/freesched declares Apache-2.0 and runs a clean-room boundary audit
+  (no vendor binaries or SDK headers). One inline comment in
+  src/freehexagon_v81_hmx_skel.c:346 references HAP_compute_res.h:218 for the
+  compute_resource_hmx_unlock(unsigned int context_id) signature (which this
+  project already sourced independently from MIT ggml-hexagon call sites).
+  No Qualcomm Hexagon SDK header was read or copied to produce this probe.
+
+Public documentation corroboration:
+  docs.qualcomm.com confirms HAP_power_set_HMX_v2 uses HAP_power_hmx_payload_v2
+  (set_power, power_up, set_clock, pick_default, target/min/max_corner, perf_mode)
+  on Hexagon v75+, and returns AEE_EBADPARM when a target corner/frequency is set
+  on chipsets without a separate HMX clock plan.
+
+Apache License 2.0 summary (full text: ../third_party/licenses/freesched-Apache-2.0.txt):
+  Permission is granted to reproduce, prepare derivative works of, publicly
+  display, perform, sublicense, and distribute the Work in source or object form,
+  provided appropriate notices and copyright statements are retained.

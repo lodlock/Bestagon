@@ -1,0 +1,211 @@
+Opt-in HMX execution attestation patch for YuE2-Android (tools/hexagon-open).
+Applied ONLY when building the dedicated YHX_HMX_ATTEST=1 attestation binary.
+Benchmark and replay builds omit this patch for zero overhead. MIT, like ggml.
+
+--- a/src/ggml-hexagon/htp/hmx-queue.c
++++ b/src/ggml-hexagon/htp/hmx-queue.c
+@@ -9,6 +9,7 @@
+ #include <HAP_compute_res.h>
+ 
+ #include "hmx-queue.h"
++#include "yhx_hmx_attest.h"
+ 
+ #define QURT_LOWEST_PRIO (254)
+ 
+@@ -16,10 +17,13 @@
+     if (!q->hmx_locked) {
+         if (HAP_compute_res_hmx_lock(q->hap_rctx) == 0) {
+             q->hmx_locked = true;
++            YHX_ATT_INC(hmx_lock_ok);
+         } else {
++            YHX_ATT_INC(hmx_lock_fail);
+             FARF(ERROR, "hmx-queue: HAP_compute_res_hmx_lock failed\n");
+ #ifdef YHX_OPEN
+             atomic_store_explicit(&q->hmx_err, 1u, memory_order_release);
++            YHX_ATT_INC(hmx_err_events);
+ #endif
+         }
+     }
+@@ -29,6 +33,7 @@
+     if (q->hmx_locked) {
+         HAP_compute_res_hmx_unlock(q->hap_rctx);
+         q->hmx_locked = false;
++        YHX_ATT_INC(hmx_unlock_cnt);
+     }
+ }
+ 
+@@ -58,6 +63,8 @@
+                 if (!q->hmx_locked) {
+                     FARF(ERROR, "yhx: skipping HMX op %u because HMX lock failed", ir);
+                     atomic_store_explicit(&q->hmx_err, 1u, memory_order_release);
++                    YHX_ATT_INC(hmx_dispatch_skipped);
++                    YHX_ATT_INC(hmx_err_events);
+                     break;
+                 }
+ #endif
+@@ -65,6 +72,7 @@
+                 d->func(&q->th, d->data);
+                 // drain HMX VTCM stores before signaling completion to HVX workers
+                 asm volatile("syncht" ::: "memory");
++                YHX_ATT_INC(hmx_dispatch_ok);
+                 htp_trace_event_stop(q->th.trace, HTP_TRACE_EVT_HMX_COMP, ir);
+                 break;
+         }
+--- a/src/ggml-hexagon/htp/conv2d-ops.c
++++ b/src/ggml-hexagon/htp/conv2d-ops.c
+@@ -18,6 +18,7 @@
+ #include "hvx-reduce.h"
+ #include "hmx-queue.h"
+ #include "hmx-utils.h"
++#include "yhx_hmx_attest.h"
+ 
+ // fp16 elements between the HMX scales of two row tiles
+ #define CONV2D_HMX_SCALES_N (HTP_CONV2D_HMX_SCALES_SIZE / sizeof(__fp16))
+@@ -100,6 +101,8 @@
+     struct htp_conv2d_hmx_task * task = (struct htp_conv2d_hmx_task *) data;
+ 
+     const size_t dot_stride = task->n_dot_tiles * HMX_FP16_TILE_N_ELMS;
++    YHX_ATT_INC(conv2d_calls);
++    YHX_ATT_ADD(conv2d_tiles, (uint64_t) task->n_row_tiles * task->n_col_tiles * task->n_dot_tiles);
+ 
+     for (uint32_t r = 0; r < task->n_row_tiles; ++r) {
+         asm volatile(HMX_SET_BIAS("%0") :: "r"((unsigned int) (task->scales + r * CONV2D_HMX_SCALES_N)));
+@@ -1345,6 +1348,8 @@
+     const uint32_t   ostride = j->out_stride;
+     const uint32_t   act     = (uint32_t) j->act;
+     const size_t     wstride = (size_t) T * n_cc * HMX_FP16_TILE_N_ELMS;
++    YHX_ATT_INC(conv2d_win_calls);
++    YHX_ATT_ADD(conv2d_win_tiles, (uint64_t) n_rt * n_tiles * T * n_cc);
+ 
+     for (uint32_t r = 0; r < n_rt; r++) {
+         asm volatile(HMX_SET_BIAS("%0") :: "r"((unsigned int) (j->scales + r * CONV2D_HMX_SCALES_N)));
+--- a/src/ggml-hexagon/htp/matmul-hmx-f16.c
++++ b/src/ggml-hexagon/htp/matmul-hmx-f16.c
+@@ -1,5 +1,6 @@
+ #include "matmul-hmx-f16.h"
+ #include "hmx-mm-f16-kernels.h"
++#include "yhx_hmx_attest.h"
+ 
+ // --- F16 HMX Threaded Helpers ---
+ 
+@@ -809,6 +810,11 @@
+          task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles);
+     core_dot_chunk_fp16(task->output, task->activation, task->weight, task->scales,
+                         task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles);
++    YHX_ATT_INC(mm_f16_calls);
++    YHX_ATT_ADD(mm_f16_tiles, (uint64_t) task->n_row_tiles * task->n_col_tiles * task->n_dot_tiles);
++    YHX_ATT_SET32(mm_f16_last_rt, task->n_row_tiles);
++    YHX_ATT_SET32(mm_f16_last_ct, task->n_col_tiles);
++    YHX_ATT_SET32(mm_f16_last_kt, task->n_dot_tiles);
+ }
+ 
+ static inline void hmx_f16_matmul_task_init(
+--- a/src/ggml-hexagon/htp/matmul-hmx-w8a8.c
++++ b/src/ggml-hexagon/htp/matmul-hmx-w8a8.c
+@@ -1,5 +1,6 @@
+ #include "matmul-hmx-w8a8.h"
+ #include "hmx-mm-w8a8-kernels.h"
++#include "yhx_hmx_attest.h"
+ 
+ // --- W8A8 HMX Threaded Helpers ---
+ 
+@@ -609,6 +610,11 @@
+          task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles, task->n_groups);
+     core_dot_chunk_w8a8_sm(task->output, task->activation, task->weight, task->weight_bias,
+                            task->n_row_tiles, task->n_col_tiles, task->n_dot_tiles, task->n_groups);
++    YHX_ATT_INC(mm_w8a8_calls);
++    YHX_ATT_ADD(mm_w8a8_tiles, (uint64_t) task->n_row_tiles * task->n_col_tiles * task->n_dot_tiles);
++    YHX_ATT_SET32(mm_w8a8_last_rt, task->n_row_tiles);
++    YHX_ATT_SET32(mm_w8a8_last_ct, task->n_col_tiles);
++    YHX_ATT_SET32(mm_w8a8_last_kt, task->n_dot_tiles);
+ }
+ 
+ static inline void hmx_w8a8_matmul_task_init(
+--- a/src/ggml-hexagon/htp/flash-attn-ops.c
++++ b/src/ggml-hexagon/htp/flash-attn-ops.c
+@@ -13,6 +13,7 @@
+ #include "htp-trace.h"
+ #include "hmx-queue.h"
+ #include "hmx-utils.h"
++#include "yhx_hmx_attest.h"
+ #include "hvx-utils.h"
+ #include "hvx-dump.h"
+ #include "hvx-copy.h"
+@@ -3072,6 +3073,7 @@
+ } hmx_fa_qk_job_t;
+ 
+ static void hmx_fa_qk_dot_worker(const htp_thread_t * th, void * data) {
++    YHX_ATT_INC(fa_f16_calls);
+     hmx_fa_qk_job_t * job            = (hmx_fa_qk_job_t *) data;
+     const size_t      n_row_tiles    = job->n_row_tiles;
+     const size_t      n_col_tiles    = job->n_col_tiles;
+--- a/src/ggml-hexagon/htp/hmx-fa-w8a8-kernels.h
++++ b/src/ggml-hexagon/htp/hmx-fa-w8a8-kernels.h
+@@ -8,6 +8,7 @@
+ #include "hex-fastdiv.h"
+ #include "hmx-w8a8-utils.h"
+ #include "hmx-utils.h"
++#include "yhx_hmx_attest.h"
+ #include "hvx-utils.h"
+ 
+ // Quantize one 4-row quad of FP32 Q into W8A8 U8 SM 64x32 tiles and emit d_q (with scale folded).
+@@ -771,6 +772,7 @@
+ } hmx_fa_w8a8_qk_job_t;
+ 
+ static void hmx_fa_w8a8_qk_dot_worker(const htp_thread_t * th, void * data) {
++    YHX_ATT_INC(fa_w8a8_calls);
+     (void) th;
+     hmx_fa_w8a8_qk_job_t * job = (hmx_fa_w8a8_qk_job_t *) data;
+     hmx_fa_w8a8_gemm_run(job->q_tiles, job->k_tiles, job->k_bias, job->s_tiles,
+--- a/src/ggml-hexagon/htp/main.c
++++ b/src/ggml-hexagon/htp/main.c
+@@ -8,6 +8,7 @@
+ #include <HAP_power.h>
+ #ifdef YHX_OPEN
+ #include "yhx_open.h"
++#include "yhx_hmx_attest.h"
+ #endif
+ #include <HAP_ps.h>
+ #include <HAP_dcvs.h>
+@@ -794,6 +795,7 @@
+     if (ctx->hmx_queue) {
+         hmx_queue_free(ctx->hmx_queue);
+         ctx->hmx_queue = NULL;
++        YHX_ATT_INC(queue_joined);
+     }
+     ctx->hmx_enabled = false;
+ 
+@@ -834,6 +836,19 @@
+     return AEE_SUCCESS;
+ }
+ 
++#ifdef YHX_HMX_ATTEST
++AEEResult htp_iface_yhx_attest(remote_handle64 handle, void * snap_out, uint32_t snap_bytes) {
++    (void) handle;
++    struct yhx_hmx_attest_snap snap;
++    if (!snap_out || snap_bytes < sizeof(snap)) {
++        return AEE_EBADPARM;
++    }
++    yhx_hmx_attest_snapshot(&snap);
++    memcpy(snap_out, &snap, sizeof(snap));
++    return AEE_SUCCESS;
++}
++#endif
++
+ AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_t * n_hvx, uint32_t * n_hmx, uint64_t * vtcm_size) {
+     (void)handle;
+     if (!n_threads || !n_hvx || !n_hmx || !vtcm_size) {
+@@ -1436,8 +1451,13 @@
+     }
+ 
+     int op_status = HTP_STATUS_OK;
++    YHX_ATT_INC(opbatch_count);
++    YHX_ATT_ADD(op_total_nodes, n_ops);
+     octx->status  = HTP_STATUS_OK;
+     for (uint32_t i = 0; i < n_ops; i++) {
++        if (ops[i].opcode == HTP_OP_CONV_2D || ops[i].opcode == HTP_OP_CONV_2D_DW) YHX_ATT_INC(op_conv2d_nodes);
++        else if (ops[i].opcode == HTP_OP_MUL_MAT || ops[i].opcode == HTP_OP_MUL_MAT_ID || ops[i].opcode == HTP_OP_MUL_MAT_NX || ops[i].opcode == HTP_OP_MUL_MAT_ID_NX || ops[i].opcode == HTP_OP_MUL_MAT_ADD) YHX_ATT_INC(op_matmul_nodes);
++        else if (ops[i].opcode == HTP_OP_FLASH_ATTN_EXT) YHX_ATT_INC(op_fa_nodes);
+         struct profile_data prof;
+ 
+         profile_start(ctx->profiler, &prof);

@@ -1,0 +1,25 @@
+Bestagon
+Copyright (c) 2026 lodlock. MIT License, see LICENSE. Exceptions and third-party material:
+
+- quic/fastrpc headers in third_party/fastrpc/inc (BSD-3-Clause, Copyright (c) 2024
+  Qualcomm Innovation Center, Inc.; licence in third_party/fastrpc/LICENSE.txt).
+- LLVM compiler-rt builtins linked into the DSP library (Apache-2.0 WITH LLVM-exception; the exception
+  waives attribution for object code produced by the compiler and its runtime).
+- Declarations and structure layouts re-written by hand from: Halide src/runtime/mini_qurt.h (MIT, Copyright (c)
+  2012-2020 MIT CSAIL, Google, Facebook, Adobe, NVIDIA CORPORATION, and other contributors); tinygrad
+  tinygrad/runtime/ops_dsp.py (MIT, Copyright (c) 2024, the tiny corp); lightforge-hvx (MIT, Copyright (c)
+  2026 FacuM). Licence text: third_party/licenses/MIT-halide-tinygrad-lightforge.txt.
+- Power request layouts and function names re-written by hand from freesched
+  (https://github.com/freesilicon/freesched, commit f4a81683954425d9c8d45e46946c39d39c6c6ea8), Copyright 2026
+  FreeSilicon Contributors, Apache License 2.0. Used in shim/include/HAP_power.h, shim/include/yhx_open.h,
+  shim/yhx_open.c and probe/. Licence text: third_party/licenses/freesched-Apache-2.0.txt; what was
+  taken: probe/NOTICE-freesched.txt.
+- The FastRPC message format of htp_iface, re-written by hand after studying QAIC (https://github.com/qualcomm/QAIC,
+  commit a66a0019fb488abae955bbc9b3a9de3dc15962d0), Copyright (c) Qualcomm Technologies, Inc. and/or its
+  subsidiaries, BSD-3-Clause-Clear. Licence text: third_party/licenses/QAIC-BSD-3-Clause-Clear.txt.
+- picolibc C library headers from the LLVM 23.1.6 Hexagon toolchain are read when the library is built (BSD-style
+  notices in each header); no picolibc code is linked.
+
+Five function names were first read from the import list of our own SDK-built library, and this was not a clean-room
+effort. That, the other open licensing questions and the source of every declaration are in
+PROVENANCE.md. No clearance is claimed, and no compiled library is offered.

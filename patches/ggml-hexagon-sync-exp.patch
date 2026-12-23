@@ -1,0 +1,144 @@
+EXPERIMENTAL (SYNC_EXP=merge|kv in build-dsp.sh; merge is the v81 non-TD_TRACE default, kv is opt-in):
+cache maintenance around an opbatch goes through shim/yhx_sync.c instead of yhx_flush_batch().
+Wraps htp_mmap/htp_munmap with yhx_sync_remap_begin()/yhx_sync_remap_end() on every exit path (including failures),
+moves start-of-batch HTP_TRACE_EVT_L2FLUSH to wrap yhx_sync_begin() instead of hex_l2fetch_block(),
+and tracks htp_main_thread session lifecycle. Batches from htp_packet_callback() (the fallback when the queue does not take
+NULL callbacks) count as YHX_SYNC_CALLBACK while they run, so they and any session next to them use the baseline. Applied after ggml-hexagon-shutdown.patch. MIT, like ggml.
+
+--- a/src/ggml-hexagon/htp/main.c
++++ b/src/ggml-hexagon/htp/main.c
+@@ -8,6 +8,7 @@
+ #include <HAP_power.h>
+ #ifdef YHX_OPEN
+ #include "yhx_open.h"
++#include "yhx_sync.h"
+ #endif
+ #include <HAP_ps.h>
+ #include <HAP_dcvs.h>
+@@ -54,6 +55,7 @@
+ };
+ 
+ static inline uint64_t htp_mmap(uint32_t fd, uint64_t size, uint32_t flags) {
++    yhx_sync_remap_begin();
+ #if __HVX_ARCH__ > 79 && !defined(YHX_OPEN)
+     if (flags & HTP_BUF_EXTENDED) {
+         HAP_mem_req_payload_t payload;
+@@ -66,20 +68,24 @@
+ 
+         if (HAP_mem_request(&payload) != 0) {
+             FARF(ERROR, "extended mmap failed : fd %u size %llu", fd, (unsigned long long) size);
++            yhx_sync_remap_end();
+             return 0;
+         }
+ 
++        yhx_sync_remap_end();
+         return payload.mmap.dsp_va;
+     }
+ #else
+     if (flags & HTP_BUF_EXTENDED) {
+         FARF(ERROR, "extended mmap is unsupported on v%d", __HVX_ARCH__);
++        yhx_sync_remap_end();
+         return 0;
+     }
+ #endif
+ 
+     if (size > UINT32_MAX) {
+         FARF(ERROR, "mmap failed : size %llu exceeds 32-bit limit", (unsigned long long) size);
++        yhx_sync_remap_end();
+         return 0;
+     }
+ 
+@@ -95,16 +101,19 @@
+         va = HAP_mmap(NULL, (int) size, HAP_PROT_READ | HAP_PROT_WRITE, 0, fd, 0);
+ #endif
+         if (va != (void *)-1 && va != NULL) {
++            yhx_sync_remap_end();
+             return (uint64_t) (uintptr_t) va;
+         }
+         if (retry == 0) {
+             FARF(HIGH, "mmap failed first try (va %p fd %u size %llu), retrying...", va, fd, (unsigned long long) size);
+         }
+     }
++    yhx_sync_remap_end();
+     return 0;
+ }
+ 
+ static inline void htp_munmap(uint64_t va, uint64_t size, uint32_t flags) {
++    yhx_sync_remap_begin();
+ #if __HVX_ARCH__ > 79 && !defined(YHX_OPEN)
+     if (flags & HTP_BUF_EXTENDED) {
+         HAP_mem_req_payload_t payload;
+@@ -113,6 +122,7 @@
+         payload.munmap.dsp_va = va;
+         payload.munmap.len    = size;
+         HAP_mem_request(&payload);
++        yhx_sync_remap_end();
+         return;
+     }
+ #endif
+@@ -122,6 +132,7 @@
+ #else
+     HAP_munmap((void *) (uintptr_t) va, (int) size);
+ #endif
++    yhx_sync_remap_end();
+ }
+ 
+ AEEResult htp_iface_open(const char * uri, remote_handle64 * handle) {
+@@ -1420,12 +1431,12 @@
+     }
+ 
+     // Clean cache at the start of the batch
+-    htp_trace_event_start(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
+ #ifndef YHX_OPEN
++    htp_trace_event_start(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
+     qurt_mem_cache_clean((qurt_addr_t) 0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE);
++    htp_trace_event_stop(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
+ #endif
+     hex_l2fetch_block(ctx, ctx->footprint);
+-    htp_trace_event_stop(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
+ 
+     htp_trace_event_start(&ctx->trace[0], HTP_TRACE_EVT_BUFF, 0);
+     prep_op_bufs(ctx, bufs, n_bufs);
+@@ -1433,7 +1444,9 @@
+ 
+     prep_tensors(ctx, bufs, tens, n_tens);
+ #ifdef YHX_OPEN
+-    yhx_flush_batch(tens, n_tens, ops, n_ops); // replaces the whole-cache flush above
++    htp_trace_event_start(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
++    yhx_sync_begin(tens, n_tens, ops, n_ops); // experimental; replaces the whole-cache flush above
++    htp_trace_event_stop(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
+ #endif
+ 
+     struct htp_ops_context *octx = &ctx->octx;
+@@ -1486,7 +1499,7 @@
+     // Flush remaining dirty tensors at the end of the batch
+     htp_trace_event_start(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
+ #ifdef YHX_OPEN
+-    yhx_flush_batch(tens, n_tens, ops, n_ops);
++    yhx_sync_end(tens, n_tens, ops, n_ops);
+ #else
+     qurt_mem_cache_clean((qurt_addr_t) 0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE);
+ #endif
+@@ -1576,10 +1589,13 @@
+     (void) error;
+     struct htp_handle * h = (struct htp_handle *) context;
+     if (h && h->ctx) {
++        yhx_sync_session(YHX_SYNC_CALLBACK);
+         process_ops(h->ctx);
++        yhx_sync_session(-YHX_SYNC_CALLBACK);
+     }
+ }
+ 
+ static void htp_main_thread(void * context) {
++    yhx_sync_session(1);
+     struct htp_context * ctx = (struct htp_context *) context;
+ 
+     FARF(HIGH, "htp-main-thread: started");
+@@ -1600,6 +1616,7 @@
+         }
+     }
+ 
++    yhx_sync_session(-1);
+     atomic_store(&ctx->main_exited, true);
+     FARF(HIGH, "htp-main-thread: stopped");
+ }

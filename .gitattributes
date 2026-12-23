@@ -1,2 +1,3 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# LF everywhere: the scripts run on Linux and the library hashes depend on the sources
+* text=auto eol=lf
+*.patch text eol=lf -whitespace

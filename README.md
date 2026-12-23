@@ -1,0 +1,61 @@
+# Bestagon
+
+Builds the Hexagon NPU library of [ggml](https://github.com/ggml-org/ggml) (`ggml-hexagon`) for Snapdragon phones **without the Qualcomm Hexagon SDK**, using upstream LLVM.
+It also replaces the parts of ggml's Android side that need the SDK.
+
+**Experimental.** The v81 library runs on one phone model, a OnePlus 15 (Snapdragon SM8850), where it has generated the same tokens and audio in every cache mode. Nothing else has been tried on hardware:
+see [VALIDATION.md](VALIDATION.md). There are no compiled downloads; you build the library yourself.
+
+Bestagon is not a machine learning library or a fork of ggml. It is a set of declarations, a small runtime and patches for one pinned ggml version. It is not affiliated with Qualcomm.
+
+## Build
+
+On x86-64 Linux (WSL works), with git, cmake 3.20 or later, ninja, a C++17 compiler, python3, patch, curl, zstd and tar:
+
+```sh
+sh build-llvm.sh ~/bestagon-tools     # once; builds the pinned clang and lld, prints HEX_LLVM and HEX_LLVM_RELEASE
+export HEX_LLVM=... HEX_LLVM_RELEASE=...
+sh fetch-ggml.sh ~/bestagon-ggml      # once; the pinned ggml, prints GGML_DIR
+export GGML_DIR=...
+export EXTRA_PATCHES="$PWD/validation/ggml-hexagon-sin.patch"
+OUT=out sh build-dsp.sh               # out/libggml-htp-v81.so, manifest.json, SHA256SUMS
+```
+
+The default build should print `c55ed4c5…ca41`, the validated library. The result does not depend on the folder it is built in. `sh verify-builds.sh` rebuilds all 16 known configurations and compares their hashes.
+
+**Always set `GGML_DIR` and `EXTRA_PATCHES`** (empty, `EXTRA_PATCHES=`, means none): their defaults are paths of the project Bestagon came from. The patch in `validation/` adds a sine operation.
+The validated hashes include it; without it you get a different library that has not been tested on a phone.
+
+## Options
+
+| Variable | Values |
+|---|---|
+| `ARCH` | `v81` (default). `v79` builds but has never run |
+| `SYNC_EXP` | cache maintenance: `merge` (default on v81), `baseline` (every tensor), `kv` and `kv-nar` (experimental and faster for some models; they rely on how ggml uses its KV cache) |
+| `PWR_EXP=1` | experimental: asks for the highest clock step. Energy use not measured |
+| `COPY_EXP=rows` | experimental: faster copy loops |
+| `DIAG`, `FAULT_INJECT`, `TD_TRACE` | diagnostics. Never ship them |
+
+## Use it in an app
+
+1. Pin a tag as a submodule: `git submodule add https://github.com/lodlock/Bestagon third_party/bestagon`, then check out the tag inside it.
+2. **DSP side:** run `build-dsp.sh` with your ggml and your own ggml patches in `EXTRA_PATCHES`, and package the `.so` as a file next to your native libraries.
+3. **Host side:** copy ggml, apply the same patches of your own, then those that `sh patches/list.sh host` prints, in that order. Configure ggml with `GGML_HEXAGON=ON`, `GGML_HEXAGON_OPEN_HOST=ON` and `GGML_HEXAGON_OPEN_DIR` set to this folder.
+4. Set `GGML_HEXAGON_DMA64=0` before the backend starts.
+
+Read [COMPATIBILITY.md](COMPATIBILITY.md) first. Host and DSP library must come from the same ggml and the same patches: **a mismatch runs wrong operations without an error.**
+`manifest.json` records what a library was built from.
+
+## Tests
+
+With the variables above, on the desktop: `host-test/run_isolation_test.sh` (no SDK file is used), `run_host_tests.sh`, `run_stop_test.sh`, `PART=model host-test/run_sync_test.sh` and `probe/coh2/test_desktop.sh`.
+The other parts of `run_sync_test.sh` need [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) in `YUE2_DIR`. `probe/` has programs that check a phone's DSP interfaces; run them first on a new phone.
+
+## Licence and origin
+
+MIT, except for `probe/yhx_hmx_v2_power.h` and `probe/yhx_hmx_v2_skel.c` (Apache-2.0) and the headers in `third_party/fastrpc` (BSD-3-Clause). Notices: [NOTICE](NOTICE).
+
+No SDK file is included or read. **This is not a clean-room project, and no lawyer has reviewed it.** Where each declaration comes from, and what remains uncertain, is in [PROVENANCE.md](PROVENANCE.md).
+Read it before you pass on a compiled library.
+
+Bestagon was extracted from [YuE2-Android](https://github.com/lodlock/YuE2-Android), its first user. Names such as `yhx_` and `tools/hexagon-open` in the sources come from there.

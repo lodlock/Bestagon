@@ -1,0 +1,102 @@
+Opt-in shutdown tracer marks for ggml-hexagon's DSP library (tools/hexagon-open, build-dsp.sh TD_TRACE=1). MIT,
+like ggml. Diagnostic builds only; apply after ggml-hexagon-hmx-attest.patch and ggml-hexagon-shutdown.patch.
+See shim/include/yhx_td_trace.h.
+
+--- a/src/ggml-hexagon/htp/main.c
++++ b/src/ggml-hexagon/htp/main.c
+@@ -9,6 +9,7 @@
+ #ifdef YHX_OPEN
+ #include "yhx_open.h"
+ #include "yhx_hmx_attest.h"
++#include "yhx_td_trace.h"
+ #endif
+ #include <HAP_ps.h>
+ #include <HAP_dcvs.h>
+@@ -601,7 +602,10 @@
+ 
+ #ifdef YHX_OPEN
+     uint32_t yhx_hmx_ok = 0;
+-    if ((err = yhx_power_start((void *) ctx, power_mode, n_hmx, &yhx_hmx_ok)) != 0) {
++    YHX_TD_MARK(YHX_TD_START_POWER, n_hmx);
++    err = yhx_power_start((void *) ctx, power_mode, n_hmx, &yhx_hmx_ok);
++    YHX_TD_MARK(YHX_TD_START_POWER_RET, err);
++    if (err != 0) {
+         htp_iface_stop(handle);
+         return err;
+     }
+@@ -781,6 +785,7 @@
+     }
+     struct htp_context * ctx = h->ctx;
+ 
++    YHX_TD_MARK(YHX_TD_STOP_ENTER, 0);
+     if (ctx->main_thread) {
+         atomic_store(&ctx->killed, true);
+ #ifdef YHX_OPEN
+@@ -790,7 +795,9 @@
+         }
+ #endif
+         int status;
++        YHX_TD_MARK(YHX_TD_JOIN_MAIN, atomic_load(&ctx->main_exited));
+         (void) qurt_thread_join(ctx->main_thread, &status);
++        YHX_TD_MARK(YHX_TD_JOINED_MAIN, status);
+         ctx->main_thread = 0;
+     }
+ 
+@@ -801,7 +808,9 @@
+         close_err = err;
+     }
+ 
++    YHX_TD_MARK(YHX_TD_DSPQUEUE_CLOSED, close_err);
+     work_queue_free(ctx->hvx_queue);
++    YHX_TD_MARK(YHX_TD_WORKERS_JOINED, 0);
+ 
+     if (ctx->hmx_queue) {
+         hmx_queue_free(ctx->hmx_queue);
+@@ -809,17 +818,21 @@
+         YHX_ATT_INC(queue_joined);
+     }
+     ctx->hmx_enabled = false;
++    YHX_TD_MARK(YHX_TD_HMX_QUEUE_JOINED, 0);
+ 
+     if (ctx->dma_proxy) {
+         dma_proxy_free(ctx->dma_proxy);
+         ctx->dma_proxy = NULL;
+     }
++    YHX_TD_MARK(YHX_TD_DMA_PROXY_JOINED, 0);
+ 
+     for (int i = 0; i < ctx->n_threads; i++) {
+         dma_queue_free(ctx->dma[i]);
+     }
+ 
++    YHX_TD_MARK(YHX_TD_DMA_QUEUES_FREED, 0);
+     vtcm_free(ctx);
++    YHX_TD_MARK(YHX_TD_VTCM_RELEASED, 0);
+ 
+     if (ctx->ddr_spad_base) {
+         free(ctx->ddr_spad_base);
+@@ -828,7 +841,9 @@
+     }
+ 
+ #ifdef YHX_OPEN
++    YHX_TD_MARK(YHX_TD_SPAD_FREED, 0);
+     yhx_power_stop((void *) ctx);
++    YHX_TD_MARK(YHX_TD_POWER_STOPPED, 0);
+ #elif (__HEXAGON_ARCH__ >= 79)
+     {
+         HAP_power_request_t request;
+@@ -844,6 +859,7 @@
+     free(ctx);
+     h->ctx = NULL;
+ 
++    YHX_TD_MARK(YHX_TD_STOP_RETURN, close_err);
+     return close_err;
+ }
+ 
+@@ -1620,6 +1636,7 @@
+         }
+     }
+ 
++    YHX_TD_MARK(YHX_TD_MAIN_LOOP_EXIT, 0);
+     atomic_store(&ctx->main_exited, true);
+     FARF(HIGH, "htp-main-thread: stopped");
+ }

@@ -1,0 +1,19 @@
+# Validated builds: SHA-256 of libggml-htp-<arch>.so, where it ran, options of build-dsp.sh. Checked by verify-builds.sh.
+# Inputs: ggml 9b044a1 and third_party/patches/ggml-hexagon-sin.patch. phone = ran on one SM8850/v81 phone; never = built only;
+# diag = diagnostic builds, never shipped. A changed hash is a new library that needs its own validation: do not just update this file.
+c55ed4c5fe6d26f62cf733384a51323f4d950d24b4f38ac3ac01795bd532ca41 phone ARCH=v81
+9d732c31aae77df8e2228d2bfae33b4c84a63b36acd1c69ea8cccbf797b73f34 phone SYNC_EXP=baseline
+9c70b376614bd464d31ba2ccab1bc44424adcd723548b96b8b785544fc1bc622 phone SYNC_EXP=kv
+e07ff9e1f5c7a4997dfe152b2e090dd7bf5e43d511ea6f882365705e14bab441 phone SYNC_EXP=kv-nar
+9a0648699e6e25b114941b26ef019e506851a166ce7a06740003c70794b96157 phone PWR_EXP=1
+3a283b7da229dc7fb398426ff7ea2599a5044c8f9d6dc14ea6da6d7af5b1f4c4 phone COPY_EXP=rows
+6e885d9fb96a3a3d39084e951e1a0bf7615085be3c11675d8724f39605c99c29 phone COPY_EXP=rows SYNC_EXP=kv
+8c25fba5f84750d3c25b0224534470f77c272b86e11a28edc7ed87ed13208da4 phone COPY_EXP=rows PWR_EXP=1
+5d84780e2e398460ca17b4f66f2478972e3f8ce86df8f0902c31c56a91ce5670 never ARCH=v79
+3b070d7d166870b56152941edeb3fe64a0bc3c49b96ecf6e1f9de36de2945cff diag TD_TRACE=1
+e14a12b313dbaf3a8b8d512e845ac581c9ffbc1c601c0b6b8993d5ad6386d78a diag DIAG=1
+f75b2cacf0f3ee6e265ae5155ca6589d3f9055d03b4bf9b087669eccec78ba60 diag SYNC_EXP=kv DIAG=1
+8b421c32973ce2cf9efe2cea5db86b5beef5d8ab0724abccb8f9ac8b4d238227 diag SYNC_EXP=kv-nar DIAG=1
+13338047a4366bb7cd81207ffb702f3fe303b00e099117a671ed559a96712f29 diag FAULT_INJECT=1
+0b7d1f118320ff550d9a063fbc13e989e7a1190e65644fa4a197ee9db93e9b8c diag SYNC_EXP=kv FAULT_INJECT=1
+ac2de0bb90670d96312300445d9a4d96b54018ad3136131f1595c0c492091e30 diag SYNC_EXP=kv-nar FAULT_INJECT=1

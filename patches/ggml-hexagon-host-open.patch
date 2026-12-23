@@ -1,0 +1,355 @@
+YuE2-Android build-time patch for ggml (yue2.cpp's ggml fork, pinned at 9b044a1d), applied only when the
+opt-in SDK-free host build (-DYUE2_HEXAGON_OPEN_HOST=ON / -DGGML_HEXAGON_OPEN_HOST=ON) is enabled. MIT, like ggml.
+Without GGML_HEXAGON_OPEN_HOST / YHX_OPEN_HOST, the ordinary SDK build is unchanged.
+With YHX_OPEN_HOST defined:
+  - src/ggml-hexagon/CMakeLists.txt builds htp_iface from tools/hexagon-open/shim/htp_iface_stub_open.c
+    against tools/hexagon-open/third_party/fastrpc/inc/ (qualcomm/fastrpc cee3789f, BSD-3-Clause) and
+    tools/hexagon-open/shim/include/ (MIT), with no HEXAGON_SDK_ROOT, QAIC, or DSP skel external projects.
+  - src/ggml-hexagon/htp-drv.h includes <stdint.h> before <rpcmem.h> under YHX_OPEN_HOST because unmodified
+    qualcomm/fastrpc cee3789f inc/rpcmem.h uses uint32_t without including <stdint.h>.
+  - src/ggml-hexagon/htp-drv.cpp drops SDK-only <domain.h> (htpdrv_get_domain returns NULL; zero callers),
+    returns AEE_EUNSUPPORTEDAPI from htpdrv_set_dsp_search_path (FASTRPC_MANAGE_DSP_LIBRARY_PATH is absent from
+    qualcomm/fastrpc cee3789f; callers fall through to htpdrv_set_dsp_env_path), resets all pfn slots on a
+    partial htpdrv_init failure, and guards wrappers against null pfns.
+
+--- a/src/ggml-hexagon/CMakeLists.txt	2026-12-20 00:31:28.836842100 -0500
++++ b/src/ggml-hexagon/CMakeLists.txt	2026-12-20 00:31:28.840843400 -0500
+@@ -1,3 +1,29 @@
++option(GGML_HEXAGON_OPEN_HOST "ggml-hexagon: build host backend without Hexagon SDK" OFF)
++set(GGML_HEXAGON_OPEN_DIR "" CACHE PATH "ggml-hexagon: path to tools/hexagon-open for open host build")
++
++if (GGML_HEXAGON_OPEN_HOST)
++    file(TO_CMAKE_PATH "${GGML_HEXAGON_OPEN_DIR}" GGML_HEXAGON_OPEN_DIR)
++    set(YHX_OPEN_FASTRPC_INC "${GGML_HEXAGON_OPEN_DIR}/third_party/fastrpc/inc")
++    set(YHX_OPEN_SHIM_INC    "${GGML_HEXAGON_OPEN_DIR}/shim/include")
++    set(YHX_OPEN_STUB_SRC    "${GGML_HEXAGON_OPEN_DIR}/shim/htp_iface_stub_open.c")
++    foreach(_f "${YHX_OPEN_FASTRPC_INC}/remote.h" "${YHX_OPEN_FASTRPC_INC}/rpcmem.h"
++               "${YHX_OPEN_FASTRPC_INC}/dspqueue.h" "${YHX_OPEN_FASTRPC_INC}/AEEStdErr.h"
++               "${YHX_OPEN_SHIM_INC}/htp_iface.h" "${YHX_OPEN_STUB_SRC}")
++        if (NOT EXISTS "${_f}")
++            message(FATAL_ERROR "GGML_HEXAGON_OPEN_HOST missing required input: ${_f}")
++        endif()
++    endforeach()
++    message(STATUS "hexagon: open host build (no Hexagon SDK) using ${GGML_HEXAGON_OPEN_DIR}")
++
++    add_library(htp_iface OBJECT "${YHX_OPEN_STUB_SRC}")
++    set_target_properties(htp_iface PROPERTIES POSITION_INDEPENDENT_CODE ON)
++    target_compile_definitions(htp_iface PUBLIC YHX_OPEN_HOST=1)
++    target_include_directories(htp_iface PUBLIC
++        "${YHX_OPEN_SHIM_INC}"
++        "${YHX_OPEN_FASTRPC_INC}"
++        "${CMAKE_CURRENT_SOURCE_DIR}/htp"
++        "${CMAKE_CURRENT_BINARY_DIR}")
++else()
+ file(TO_CMAKE_PATH "${HEXAGON_SDK_ROOT}"   HEXAGON_SDK_ROOT)
+ file(TO_CMAKE_PATH "${HEXAGON_TOOLS_ROOT}" HEXAGON_TOOLS_ROOT)
+ 
+@@ -40,6 +66,7 @@
+     ${HEXAGON_SDK_ROOT}/incs/stddef)
+ 
+ build_idl(htp/htp_iface.idl htp_iface)
++endif()
+ 
+ if (CMAKE_SYSTEM_NAME MATCHES Android)
+     target_link_options(htp_iface PUBLIC -llog -ldl)
+@@ -75,6 +102,13 @@
+ 
+ target_link_libraries(${TARGET_NAME} PRIVATE htp_iface)
+ target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/htp ${CMAKE_CURRENT_BINARY_DIR})
++if (GGML_HEXAGON_OPEN_HOST)
++    target_compile_definitions(${TARGET_NAME} PRIVATE YHX_OPEN_HOST=1)
++    target_link_libraries(${TARGET_NAME} PRIVATE dl)
++    if (CMAKE_SYSTEM_NAME MATCHES Android)
++        target_link_libraries(${TARGET_NAME} PRIVATE log)
++    endif()
++else()
+ target_include_directories(${TARGET_NAME} SYSTEM PRIVATE ${HEXAGON_SDK_ROOT}/incs/stddef)
+ 
+ # Build HTP skels
+@@ -135,3 +169,4 @@
+     add_dependencies(${TARGET_NAME} libggml-htp-cat)
+     install(FILES ${LIBGGML_HTP_CAT} TYPE LIB)
+ endif()
++endif()
+--- a/src/ggml-hexagon/htp-drv.h	2026-12-20 00:31:28.886052100 -0500
++++ b/src/ggml-hexagon/htp-drv.h	2026-12-20 00:31:28.889557700 -0500
+@@ -9,6 +9,9 @@
+ #endif
+ 
+ #include <AEEStdErr.h>
++#ifdef YHX_OPEN_HOST
++#include <stdint.h>
++#endif
+ #include <rpcmem.h>
+ #include <remote.h>
+ #include <dspqueue.h>
+--- a/src/ggml-hexagon/htp-drv.cpp	2026-12-20 00:31:28.934093900 -0500
++++ b/src/ggml-hexagon/htp-drv.cpp	2026-12-20 00:31:28.937587500 -0500
+@@ -28,7 +28,9 @@
+ #include "htp-drv.h"
+ #include "libdl.h"
+ 
++#ifndef YHX_OPEN_HOST
+ #include <domain.h>
++#endif
+ 
+ extern int opt_verbose;
+ 
+@@ -115,7 +117,36 @@
+ // Driver API
+ //
+ 
++#ifdef YHX_OPEN_HOST
++static void htpdrv_reset_pfns() {
++    rpcmem_alloc_pfn            = nullptr;
++    rpcmem_alloc2_pfn           = nullptr;
++    rpcmem_free_pfn             = nullptr;
++    rpcmem_to_fd_pfn            = nullptr;
++    fastrpc_mmap_pfn            = nullptr;
++    fastrpc_munmap_pfn          = nullptr;
++    dspqueue_create_pfn         = nullptr;
++    dspqueue_close_pfn          = nullptr;
++    dspqueue_export_pfn         = nullptr;
++    dspqueue_write_pfn          = nullptr;
++    dspqueue_read_pfn           = nullptr;
++    dspqueue_read_noblock_pfn   = nullptr;
++    remote_handle64_open_pfn    = nullptr;
++    remote_handle64_invoke_pfn  = nullptr;
++    remote_handle64_close_pfn   = nullptr;
++    remote_handle_control_pfn   = nullptr;
++    remote_handle64_control_pfn = nullptr;
++    remote_session_control_pfn  = nullptr;
++    remote_system_request_pfn   = nullptr;
++}
++#endif
++
+ void * rpcmem_alloc(int heapid, uint32_t flags, int size) {
++#ifdef YHX_OPEN_HOST
++    if (!rpcmem_alloc_pfn) {
++        return nullptr;
++    }
++#endif
+     return rpcmem_alloc_pfn(heapid, flags, size);
+ }
+ 
+@@ -123,24 +154,49 @@
+     if (rpcmem_alloc2_pfn) {
+         return rpcmem_alloc2_pfn(heapid, flags, size);
+     } else {
++#ifdef YHX_OPEN_HOST
++        if (!rpcmem_alloc_pfn) {
++            return nullptr;
++        }
++#endif
+         GGML_LOG_INFO("ggml-hex: rpcmem_alloc2 not found, falling back to rpcmem_alloc\n");
+         return rpcmem_alloc_pfn(heapid, flags, size);
+     }
+ }
+ 
+ void rpcmem_free(void * po) {
++#ifdef YHX_OPEN_HOST
++    if (!rpcmem_free_pfn) {
++        return;
++    }
++#endif
+     return rpcmem_free_pfn(po);
+ }
+ 
+ int rpcmem_to_fd(void * po) {
++#ifdef YHX_OPEN_HOST
++    if (!rpcmem_to_fd_pfn) {
++        return -1;
++    }
++#endif
+     return rpcmem_to_fd_pfn(po);
+ }
+ 
+ HTPDRV_API int fastrpc_mmap(int domain, int fd, void * addr, int offset, size_t length, enum fastrpc_map_flags flags) {
++#ifdef YHX_OPEN_HOST
++    if (!fastrpc_mmap_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return fastrpc_mmap_pfn(domain, fd, addr, offset, length, flags);
+ }
+ 
+ HTPDRV_API int fastrpc_munmap(int domain, int fd, void * addr, size_t length) {
++#ifdef YHX_OPEN_HOST
++    if (!fastrpc_munmap_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return fastrpc_munmap_pfn(domain, fd, addr, length);
+ }
+ 
+@@ -152,15 +208,30 @@
+                           dspqueue_callback_t error_callback,
+                           void *              callback_context,
+                           dspqueue_t *        queue) {
++#ifdef YHX_OPEN_HOST
++    if (!dspqueue_create_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return dspqueue_create_pfn(domain, flags, req_queue_size, resp_queue_size, packet_callback, error_callback,
+                                callback_context, queue);
+ }
+ 
+ AEEResult dspqueue_close(dspqueue_t queue) {
++#ifdef YHX_OPEN_HOST
++    if (!dspqueue_close_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return dspqueue_close_pfn(queue);
+ }
+ 
+ AEEResult dspqueue_export(dspqueue_t queue, uint64_t * queue_id) {
++#ifdef YHX_OPEN_HOST
++    if (!dspqueue_export_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return dspqueue_export_pfn(queue, queue_id);
+ }
+ 
+@@ -171,6 +242,11 @@
+                          uint32_t                 message_length,
+                          const uint8_t *          message,
+                          uint32_t                 timeout_us) {
++#ifdef YHX_OPEN_HOST
++    if (!dspqueue_write_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return dspqueue_write_pfn(queue, flags, num_buffers, buffers, message_length, message, timeout_us);
+ }
+ 
+@@ -191,31 +267,66 @@
+         return dspqueue_read_noblock_pfn(queue, flags, max_buffers, num_buffers, buffers, max_message_length,
+                                          message_length, message);
+     }
++#ifdef YHX_OPEN_HOST
++    if (!dspqueue_read_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return dspqueue_read_pfn(queue, flags, max_buffers, num_buffers, buffers, max_message_length, message_length,
+                              message, timeout_us);
+ }
+ 
+ HTPDRV_API int remote_handle64_open(const char * name, remote_handle64 * ph) {
++#ifdef YHX_OPEN_HOST
++    if (!remote_handle64_open_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return remote_handle64_open_pfn(name, ph);
+ }
+ 
+ HTPDRV_API int remote_handle64_invoke(remote_handle64 h, uint32_t dwScalars, remote_arg * pra) {
++#ifdef YHX_OPEN_HOST
++    if (!remote_handle64_invoke_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return remote_handle64_invoke_pfn(h, dwScalars, pra);
+ }
+ 
+ HTPDRV_API int remote_handle64_close(remote_handle64 h) {
++#ifdef YHX_OPEN_HOST
++    if (!remote_handle64_close_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return remote_handle64_close_pfn(h);
+ }
+ 
+ HTPDRV_API int remote_handle_control(uint32_t req, void * data, uint32_t datalen) {
++#ifdef YHX_OPEN_HOST
++    if (!remote_handle_control_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return remote_handle_control_pfn(req, data, datalen);
+ }
+ 
+ HTPDRV_API int remote_handle64_control(remote_handle64 h, uint32_t req, void * data, uint32_t datalen) {
++#ifdef YHX_OPEN_HOST
++    if (!remote_handle64_control_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return remote_handle64_control_pfn(h, req, data, datalen);
+ }
+ 
+ HTPDRV_API int remote_session_control(uint32_t req, void * data, uint32_t datalen) {
++#ifdef YHX_OPEN_HOST
++    if (!remote_session_control_pfn) {
++        return AEE_EUNABLETOLOAD;
++    }
++#endif
+     return remote_session_control_pfn(req, data, datalen);
+ }
+ 
+@@ -360,11 +471,17 @@
+         return AEE_EUNABLETOLOAD;
+     }
+ 
++#ifdef YHX_OPEN_HOST
++#define HTPDRV_RESET_ON_FAIL() htpdrv_reset_pfns()
++#else
++#define HTPDRV_RESET_ON_FAIL() ((void) 0)
++#endif
+ #define dlsym(drv, type, pfn, symbol, ignore)                               \
+     do {                                                                    \
+         pfn = (type) dl_get_sym(drv, #symbol);                              \
+         if (!ignore && nullptr == pfn) {                                    \
+             GGML_LOG_ERROR("ggml-hex: failed to dlsym %s\n", #symbol);      \
++            HTPDRV_RESET_ON_FAIL();                                         \
+             return AEE_EUNABLETOLOAD;                                       \
+         }                                                                   \
+     } while (0)
+@@ -396,6 +513,12 @@
+ }
+ 
+ domain * htpdrv_get_domain(int domain_id) {
++#ifdef YHX_OPEN_HOST
++    (void) domain_id;
++    // SDK-only <domain.h> supported_domains table is unavailable in the open host build;
++    // device discovery uses FASTRPC_GET_DOMAINS from public qualcomm/fastrpc remote.h.
++    return NULL;
++#else
+     int i    = 0;
+     int size = sizeof(supported_domains) / sizeof(domain);
+ 
+@@ -406,6 +529,7 @@
+     }
+ 
+     return NULL;
++#endif
+ }
+ 
+ int htpdrv_get_arch(int domain, int * arch) {
+@@ -563,6 +687,13 @@
+     if (path.empty()) {
+         return AEE_SUCCESS;
+     }
++#ifdef YHX_OPEN_HOST
++    (void) domain_id;
++    (void) dev_name;
++    // FASTRPC_MANAGE_DSP_LIBRARY_PATH / FASTRPC_SET_PATH are absent from public qualcomm/fastrpc cee3789f.
++    // Callers fall back to htpdrv_set_dsp_env_path().
++    return AEE_EUNSUPPORTEDAPI;
++#else
+ 
+     std::string clean_path = path;
+     while (clean_path.size() > 1 && (clean_path.back() == '/' || clean_path.back() == '\\')) {
+@@ -589,6 +720,7 @@
+ 
+     HEX_VERBOSE("ggml-hex: %s FASTRPC_MANAGE_DSP_LIBRARY_PATH failed (0x%x)\n", name, err);
+     return err;
++#endif
+ }
+ 
+ void htpdrv_set_dsp_env_path(const std::string & path, const char * dev_name) {

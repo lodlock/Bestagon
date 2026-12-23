@@ -1,0 +1,283 @@
+YuE2-Android build-time patch for ggml (yue2.cpp's ggml fork, pinned at 9b044a1d), applied after
+ggml-hexagon-sin.patch, only for the SDK-free Hexagon build (tools/hexagon-open/build-dsp.sh). MIT, like ggml.
+With YHX_OPEN defined, htp/main.c uses the open replacements in tools/hexagon-open/shim/yhx_open.c for the
+interfaces that have no open declaration: clock votes go through the DCVS v2 request; whole-cache maintenance
+becomes ranged clean+invalidate over the batch's tensors; host buffers are mapped with HAP_mmap instead of
+HAP_mmap2; extended mappings (DMA64) and PMU profiling are unavailable. Without YHX_OPEN the file compiles as
+before. Also assigns 0 instead of NULL to a uint64_t field.
+
+--- a/src/ggml-hexagon/htp/main.c
++++ b/src/ggml-hexagon/htp/main.c
+@@ -6,6 +6,9 @@
+ #include <HAP_etm_config.h>
+ #include <HAP_mem.h>
+ #include <HAP_power.h>
++#ifdef YHX_OPEN
++#include "yhx_open.h"
++#endif
+ #include <HAP_ps.h>
+ #include <HAP_dcvs.h>
+ #include <qurt.h>
+@@ -48,7 +51,7 @@
+ };
+ 
+ static inline uint64_t htp_mmap(uint32_t fd, uint64_t size, uint32_t flags) {
+-#if __HVX_ARCH__ > 79
++#if __HVX_ARCH__ > 79 && !defined(YHX_OPEN)
+     if (flags & HTP_BUF_EXTENDED) {
+         HAP_mem_req_payload_t payload;
+         memset(&payload, 0, sizeof(payload));
+@@ -79,7 +82,7 @@
+ 
+     void * va = (void *)-1;
+     for (int retry = 0; retry < 2; retry++) {
+-#if __HVX_ARCH__ > 73
++#if __HVX_ARCH__ > 73 && !defined(YHX_OPEN)
+         va = HAP_mmap2(NULL, (size_t) size, HAP_PROT_READ | HAP_PROT_WRITE, 0, fd, 0);
+ #else
+         if (size > HTP_MMAP_MAX_VMEM) {
+@@ -99,7 +102,7 @@
+ }
+ 
+ static inline void htp_munmap(uint64_t va, uint64_t size, uint32_t flags) {
+-#if __HVX_ARCH__ > 79
++#if __HVX_ARCH__ > 79 && !defined(YHX_OPEN)
+     if (flags & HTP_BUF_EXTENDED) {
+         HAP_mem_req_payload_t payload;
+         memset(&payload, 0, sizeof(payload));
+@@ -111,7 +114,7 @@
+     }
+ #endif
+ 
+-#if __HVX_ARCH__ > 73
++#if __HVX_ARCH__ > 73 && !defined(YHX_OPEN)
+     HAP_munmap2((void *) (uintptr_t) va, (size_t) size);
+ #else
+     HAP_munmap((void *) (uintptr_t) va, (int) size);
+@@ -172,10 +175,15 @@
+         FARF(ALWAYS, "Configuring PMU registers: evtcfg = 0x%x, evtcfg1 = 0x%x, pmucfg = 0x%x", evtcfg, evtcfg1, cfg);
+ 
+         // Configure PMU registers
++#ifdef YHX_OPEN
++        FARF(ERROR, "PMU profiling is not available in the open build");
++        return AEE_EUNSUPPORTED;
++#else
+         qurt_pmu_set(QURT_PMUCFG,     cfg);
+         qurt_pmu_set(QURT_PMUEVTCFG,  evtcfg);
+         qurt_pmu_set(QURT_PMUEVTCFG1, evtcfg1);
+         qurt_pmu_enable(1);
++#endif
+     }
+ 
+     ctx->profiler = mode;
+@@ -207,9 +215,11 @@
+             }
+         }
+ 
++#ifndef YHX_OPEN
+         if (ctx->profiler) {
+             qurt_pmu_enable(1);
+         }
++#endif
+ 
+         if (ctx->etm) {
+             HAP_user_etm_disable();
+@@ -275,7 +285,7 @@
+             FARF(HIGH, "unmmap : base 0x%llx fd %u size %llu", (unsigned long long) m->base, m->fd, (unsigned long long) m->size);
+             htp_munmap(m->base, m->size, m->flags);
+             m->size   = 0;
+-            m->base   = NULL;
++            m->base   = 0;
+             m->fd     = -1;
+             m->flags  = 0;
+         }
+@@ -372,6 +382,7 @@
+ static void htp_packet_callback(dspqueue_t queue, int error, void * context);
+ static void htp_error_callback(dspqueue_t queue, int error, void * context);
+ 
++#ifndef YHX_OPEN
+ // Non-BURST modes leave DCVS enabled and keep the HTP awake.
+ // BURST pins all corners to MAX and disables DCVS.
+ // Corner constants are from HAP_power.h (HAP_dcvs_voltage_corner_t / HAP_dcvs_exp_vcorner_t).
+@@ -438,6 +449,7 @@
+ };
+ 
+ #undef HTP_POWER_PROFILE_ENTRY
++#endif // YHX_OPEN
+ 
+ AEEResult htp_iface_start(remote_handle64 handle, uint32_t sess_id, uint64_t dsp_queue_id, uint32_t n_hvx, uint32_t n_hmx, uint64_t vtcm_size, uint64_t max_vmem, uint32_t power_mode) {
+     struct htp_handle * h = (struct htp_handle *) handle;
+@@ -449,6 +461,9 @@
+         FARF(ERROR, "invalid power-mode %u, falling back to burst", (unsigned) power_mode);
+         power_mode = HTP_POWER_MODE_BURST;
+     }
++#ifdef YHX_OPEN
++    FARF(ALWAYS, "power-mode %u (open build: n_hmx=%u)", (unsigned) power_mode, (unsigned) n_hmx);
++#else
+     const struct htp_power_profile * pwr = &htp_power_profiles[power_mode];
+     FARF(ALWAYS, "power-mode %u : dcvs-enable %d bus[%u,%u,%u] core[%u,%u,%u] sleep-disable %d hmx[%u,%u,%u]",
+          (unsigned) power_mode, (int) pwr->dcvs_enable,
+@@ -456,6 +471,7 @@
+          (unsigned) pwr->core_min_corner, (unsigned) pwr->core_max_corner, (unsigned) pwr->core_target_corner,
+          (int) pwr->sleep_disable,
+          (unsigned) pwr->hmx_min_corner, (unsigned) pwr->hmx_max_corner, (unsigned) pwr->hmx_target_corner);
++#endif
+ 
+     if (h->ctx) {
+         FARF(ERROR, "Queue already open");
+@@ -579,6 +595,17 @@
+ 
+     HAP_setFARFRuntimeLoggingParams(0xffff, NULL, 0);
+ 
++#ifdef YHX_OPEN
++    uint32_t yhx_hmx_ok = 0;
++    if ((err = yhx_power_start((void *) ctx, power_mode, n_hmx, &yhx_hmx_ok)) != 0) {
++        htp_iface_stop(handle);
++        return err;
++    }
++    if (n_hmx && !yhx_hmx_ok) {
++        FARF(ERROR, "yhx: HMX disabled due to failed power vote (falling back to HVX-only)");
++        n_hmx = 0;
++    }
++#else
+     // Set client class
+     {
+         HAP_power_request_t request;
+@@ -669,6 +696,8 @@
+     }
+ #endif
+ 
++#endif // YHX_OPEN
++
+     ctx->n_threads = n_threads;
+     ctx->n_hvx     = n_hvx;
+     ctx->n_hvx_div = init_fastdiv_values(ctx->n_hvx);
+@@ -698,6 +727,13 @@
+     if (n_hmx) {
+         void * hmx_ptr = (void *) ((uintptr_t) block + offset_hmx);
+         ctx->hmx_queue = hmx_queue_init(hmx_ptr, HMX_QUEUE_CAPACITY, HMX_QUEUE_STACK_SIZE, ctx->vtcm_rctx, ctx->dma, ctx->trace);
++#ifdef YHX_OPEN
++        if (!ctx->hmx_queue) {
++            FARF(ERROR, "yhx: hmx_queue_init failed; aborting HMX session");
++            htp_iface_stop(handle);
++            return AEE_ENOMEMORY;
++        }
++#endif
+     }
+     FARF(HIGH, "HMX %s (n_hmx=%d)", ctx->hmx_enabled ? "enabled" : "disabled", n_hmx);
+ 
+@@ -778,7 +814,9 @@
+         ctx->ddr_spad_size = 0;
+     }
+ 
+-#if (__HEXAGON_ARCH__ >= 79)
++#ifdef YHX_OPEN
++    yhx_power_stop((void *) ctx);
++#elif (__HEXAGON_ARCH__ >= 79)
+     {
+         HAP_power_request_t request;
+         memset(&request, 0, sizeof(request));
+@@ -1372,7 +1410,9 @@
+ 
+     // Clean cache at the start of the batch
+     htp_trace_event_start(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
++#ifndef YHX_OPEN
+     qurt_mem_cache_clean((qurt_addr_t) 0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE);
++#endif
+     hex_l2fetch_block(ctx, ctx->footprint);
+     htp_trace_event_stop(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
+ 
+@@ -1381,6 +1421,9 @@
+     htp_trace_event_stop(&ctx->trace[0], HTP_TRACE_EVT_BUFF, 0);
+ 
+     prep_tensors(ctx, bufs, tens, n_tens);
++#ifdef YHX_OPEN
++    yhx_flush_batch(tens, n_tens, ops, n_ops); // replaces the whole-cache flush above
++#endif
+ 
+     struct htp_ops_context *octx = &ctx->octx;
+     htp_ops_context_reset(octx, ctx);
+@@ -1420,12 +1463,22 @@
+     if (ctx->hmx_queue) {
+         hmx_queue_suspend(ctx->hmx_queue);
+         hmx_queue_flush(ctx->hmx_queue);
++#ifdef YHX_OPEN
++        if (hmx_queue_take_error(ctx->hmx_queue)) {
++            FARF(ERROR, "yhx: failing opbatch because HMX lock failed");
++            htp_ops_context_set_status(octx, HTP_STATUS_INTERNAL_ERR);
++        }
++#endif
+     }
+     work_queue_suspend(ctx->hvx_queue);
+ 
+     // Flush remaining dirty tensors at the end of the batch
+     htp_trace_event_start(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
++#ifdef YHX_OPEN
++    yhx_flush_batch(tens, n_tens, ops, n_ops);
++#else
+     qurt_mem_cache_clean((qurt_addr_t) 0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE);
++#endif
+     htp_trace_event_stop(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
+ 
+     htp_mdev_group_barrier(octx);
+--- a/src/ggml-hexagon/htp/hmx-queue.h
++++ b/src/ggml-hexagon/htp/hmx-queue.h
+@@ -48,6 +48,9 @@
+ 
+     atomic_uint             idx_read __attribute__((aligned(HEX_L2_LINE_SIZE))); // monotonic, updated by consumer
+     bool                    hmx_locked;
++#ifdef YHX_OPEN
++    atomic_uint             hmx_err;
++#endif
+ 
+     qurt_thread_t           thread;
+     htp_thread_t            th;
+@@ -153,6 +156,12 @@
+     hmx_queue_signal(q, HMX_QUEUE_SUSPEND);
+ }
+ 
++#ifdef YHX_OPEN
++static inline uint32_t hmx_queue_take_error(hmx_queue_t q) {
++    return q ? atomic_exchange_explicit(&q->hmx_err, 0u, memory_order_acq_rel) : 0u;
++}
++#endif
++
+ #ifdef __cplusplus
+ }  // extern "C"
+ #endif
+--- a/src/ggml-hexagon/htp/hmx-queue.c
++++ b/src/ggml-hexagon/htp/hmx-queue.c
+@@ -18,6 +18,9 @@
+             q->hmx_locked = true;
+         } else {
+             FARF(ERROR, "hmx-queue: HAP_compute_res_hmx_lock failed\n");
++#ifdef YHX_OPEN
++            atomic_store_explicit(&q->hmx_err, 1u, memory_order_release);
++#endif
+         }
+     }
+ }
+@@ -51,6 +54,13 @@
+                 break;
+             default:
+                 hmx_lock(q);
++#ifdef YHX_OPEN
++                if (!q->hmx_locked) {
++                    FARF(ERROR, "yhx: skipping HMX op %u because HMX lock failed", ir);
++                    atomic_store_explicit(&q->hmx_err, 1u, memory_order_release);
++                    break;
++                }
++#endif
+                 htp_trace_event_start(q->th.trace, HTP_TRACE_EVT_HMX_COMP, ir);
+                 d->func(&q->th, d->data);
+                 // drain HMX VTCM stores before signaling completion to HVX workers
+@@ -134,6 +144,9 @@
+     atomic_init(&q->idx_write, 0);
+     atomic_init(&q->idx_read,  0);
+     atomic_init(&q->seqn,      0);
++#ifdef YHX_OPEN
++    atomic_init(&q->hmx_err,   0);
++#endif
+ 
+     q->desc = (struct hmx_queue_desc *) block;
+     block += size_desc;

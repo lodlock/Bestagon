@@ -1,0 +1,5 @@
+# Patches of the host backend, in the order they are applied (after the user's own ggml patches). Read by patches/list.sh and by
+# yue2-runtime/src/main/cpp/CMakeLists.txt (base only). base = always; any other word = only when asked for.
+base      ggml-hexagon-host-open.patch
+base      ggml-hexagon-shutdown.patch
+diag      ggml-hexagon-diag-host.patch

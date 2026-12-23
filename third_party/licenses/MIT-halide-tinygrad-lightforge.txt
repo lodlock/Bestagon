@@ -1,0 +1,26 @@
+The MIT licence below applies to three sources whose declarations were re-written for this folder (PROVENANCE.md):
+
+Halide, src/runtime/mini_qurt.h, commit bd5b85fd402b49c3c1775a37899d66d8388c782e
+  Copyright (c) 2012-2020 MIT CSAIL, Google, Facebook, Adobe, NVIDIA CORPORATION, and other contributors.
+tinygrad, tinygrad/runtime/ops_dsp.py, commit 0222baafcf1a653ce6b59d060af07ef30c7f0017
+  Copyright (c) 2024, the tiny corp
+lightforge-hvx, dsp/lfhvx_skel.c, commit 18022c06b2aee61d74488d006b3feac5f8e9c16e
+  Copyright (c) 2026 FacuM
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

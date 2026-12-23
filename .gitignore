@@ -1,0 +1,10 @@
+build-dsp/
+probe/build/
+probe/build-hmx/
+__pycache__/
+*.pyc
+host-test/build/
+
+diag/build-*/
+probe/coh2/build*/
+out/

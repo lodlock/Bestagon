@@ -1,0 +1,45 @@
+DIAGNOSTIC ONLY (diag/): lets a native test driver read the words of shim/include/yhx_diag.h and request one fault. The
+app build does not list this patch, and without -DYHX_DIAG_HOST it adds nothing. Applied after ggml-hexagon-shutdown.patch.
+MIT, like ggml.
+
+--- a/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -65,6 +65,12 @@
+ #include "htp-fusion.h"
+ #include "htp-lower.h"
+ 
++#ifdef YHX_DIAG_HOST
++#include "yhx_diag.h"
++uint32_t    yhx_diag_arm = 0;
++yhx_diag_fn yhx_diag_cb  = nullptr;
++#endif
++
+ using intvec  = std::vector<int>;
+ using uintvec = std::vector<unsigned int>;
+ using u32vec  = std::vector<uint32_t>;
+@@ -1897,6 +1903,12 @@
+             GGML_ABORT("ggml-hex: %s dspcall : bad response : size %u dspbufs %u\n", this->c_name(), rsp_size, n_dbufs);
+         }
+ 
++#ifdef YHX_DIAG_HOST
++        const bool yhx_wanted = yhx_diag_cb && yhx_diag_cb(rsp.n_traces, rsp.status, rsp.n_ops, rsp.seq);
++        if (yhx_wanted) {
++            GGML_LOG_WARN("ggml-hex: %s dspcall : requested fault, dsp-rsp %s\n", this->c_name(), status_to_str(rsp.status));
++        } else
++#endif
+         if (rsp.status > HTP_STATUS_OK) {
+             GGML_LOG_ERROR("ggml-hex: %s dspcall : dsp-rsp %s\n", this->c_name(), status_to_str(rsp.status));
+             this->last_error = rsp.status;
+@@ -1942,6 +1954,12 @@
+         flush_pending(false);
+         op_queue->push(req, dbuf, op_batch, seq);
+     }
++#ifdef YHX_DIAG_HOST
++    if (yhx_diag_arm && !opt_profile && this->mdev.sessions.empty()) {
++        req.n_traces = yhx_diag_arm; // after push(): the block sizes are those of an ordinary batch
++        yhx_diag_arm = 0;
++    }
++#endif
+ 
+     for (auto & sub : this->mdev.sessions) {
+         htp_opbatch_req sub_req {};

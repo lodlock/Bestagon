@@ -1,0 +1,198 @@
+YuE2-Android opt-in graceful shutdown patch for ggml-hexagon (tools/hexagon-open).
+MIT, like ggml. Apply after ggml-hexagon-sin.patch and ggml-hexagon-open.patch:
+  - src/ggml-hexagon/htp/main.c, htp-ctx.h: htp_iface_stop() stays awake (bounded, yhx_join.h) until the
+    main thread has left its loop, and only then joins it. A sleeping DSP does not run the main thread's
+    dspqueue_peek() timeout, so joining at once could stall an idle HVX-only session for 10 s.
+  - src/ggml-hexagon/htp/main.c: if dspqueue_close fails in htp_iface_stop(), save the
+    first error and continue releasing hvx_queue, hmx_queue (unlocking HMX), vtcm, ddr_spad,
+    and power votes (yhx_power_stop) before returning the error.
+  - src/ggml-hexagon/ggml-hexagon.cpp: expose "ggml_backend_hexagon_shutdown" through
+    ggml_backend_reg_get_proc_address(). Idempotent, mutex-guarded, safe if never
+    initialized or partially initialized; deletes ggml_hexagon_registry so every session's
+    release() runs (stop -> attest -> close queue -> close FastRPC). During shutdown,
+    stop/close errors are recorded and returned instead of aborting before remaining cleanup.
+
+--- a/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -2500,6 +2500,11 @@
+     }
+ }
+ 
++static std::mutex g_hex_reg_mutex;
++static bool       g_hex_reg_initialized = false;
++static bool       g_hex_shutting_down   = false;
++static int        g_hex_shutdown_err    = 0;
++
+ void ggml_hexagon_session::release() noexcept(true) {
+     GGML_LOG_INFO("ggml-hex: releasing session: %s\n", this->name.c_str());
+ 
+@@ -2511,7 +2516,12 @@
+         // Stop dspqueue/opbatch processing
+         err = htp_iface_stop(this->handle);
+         if (err != 0) {
+-            GGML_ABORT("ggml-hex: htp_iface_stop failed: 0x%08x\n", (unsigned) err);
++            if (g_hex_shutting_down) {
++                GGML_LOG_ERROR("ggml-hex: htp_iface_stop failed during shutdown: 0x%08x\n", (unsigned) err);
++                if (g_hex_shutdown_err == 0) g_hex_shutdown_err = err;
++            } else {
++                GGML_ABORT("ggml-hex: htp_iface_stop failed: 0x%08x\n", (unsigned) err);
++            }
+         }
+     }
+ 
+@@ -2555,7 +2565,12 @@
+     if (this->valid_queue) {
+         err = dspqueue_close(queue);
+         if (err != 0) {
+-            GGML_ABORT("ggml-hex: dspqueue_close failed: 0x%08x\n", (unsigned) err);
++            if (g_hex_shutting_down) {
++                GGML_LOG_ERROR("ggml-hex: dspqueue_close failed during shutdown: 0x%08x\n", (unsigned) err);
++                if (g_hex_shutdown_err == 0) g_hex_shutdown_err = err;
++            } else {
++                GGML_ABORT("ggml-hex: dspqueue_close failed: 0x%08x\n", (unsigned) err);
++            }
+         }
+     }
+ 
+@@ -3503,6 +3518,8 @@
+     return &dev_ctx->buffer_type;
+ }
+ 
++static int ggml_backend_hexagon_shutdown(void);
++
+ static void * ggml_backend_hexagon_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+     GGML_UNUSED(reg);
+     if (strcmp(name, "ggml_backend_split_buffer_type") == 0) {
+@@ -3517,6 +3534,9 @@
+     if (strcmp(name, "ggml_backend_comm_allreduce_tensor") == 0) {
+         return (void *) ggml_backend_hexagon_comm_allreduce_tensor;
+     }
++    if (strcmp(name, "ggml_backend_hexagon_shutdown") == 0) {
++        return (void *) ggml_backend_hexagon_shutdown;
++    }
+     return NULL;
+ }
+ 
+@@ -4009,29 +4029,40 @@
+     /* .get_proc_address = */ ggml_backend_hexagon_get_proc_address,
+ };
+ 
+-ggml_backend_reg_t ggml_backend_hexagon_reg(void) {
+-    static bool initialized = false;
+-
+-    static ggml_backend_reg reg = { /* .api_version = */ GGML_BACKEND_API_VERSION,
+-                                    /* .iface       = */ ggml_backend_hexagon_reg_i,
+-                                    /* .context     = */ NULL };
++static struct ggml_backend_reg g_hex_reg = { /* .api_version = */ GGML_BACKEND_API_VERSION,
++                                             /* .iface       = */ ggml_backend_hexagon_reg_i,
++                                             /* .context     = */ NULL };
++
++static int ggml_backend_hexagon_shutdown(void) {
++    std::lock_guard<std::mutex> lock(g_hex_reg_mutex);
++    if (!g_hex_reg_initialized || g_hex_reg.context == NULL) {
++        return g_hex_shutdown_err;
++    }
++    g_hex_shutting_down = true;
++    delete static_cast<ggml_hexagon_registry *>(g_hex_reg.context);
++    g_hex_reg.context = NULL;
++    return g_hex_shutdown_err;
++}
+ 
++ggml_backend_reg_t ggml_backend_hexagon_reg(void) {
+     {
+-        static std::mutex           mutex;
+-        std::lock_guard<std::mutex> lock(mutex);
+-        if (!initialized) {
++        std::lock_guard<std::mutex> lock(g_hex_reg_mutex);
++        if (g_hex_shutting_down) {
++            return NULL;
++        }
++        if (!g_hex_reg_initialized) {
+             auto nErr = htpdrv_init();
+             if (nErr != AEE_SUCCESS) {
+                 return NULL;
+             }
+ 
+-            ggml_hexagon_init(&reg);
++            ggml_hexagon_init(&g_hex_reg);
+         }
+ 
+-        initialized = true;
++        g_hex_reg_initialized = true;
+     }
+ 
+-    return &reg;
++    return &g_hex_reg;
+ }
+ 
+ GGML_BACKEND_DL_IMPL(ggml_backend_hexagon_reg)
+--- a/src/ggml-hexagon/htp/htp-ctx.h
++++ b/src/ggml-hexagon/htp/htp-ctx.h
+@@ -107,6 +107,7 @@
+     qurt_thread_t          main_thread;
+     void *                 main_stack;
+     atomic_bool            killed;
++    atomic_bool            main_exited; // main thread has left its loop; see yhx_join.h
+     size_t                 footprint;
+ };
+ 
+--- a/src/ggml-hexagon/htp/main.c
++++ b/src/ggml-hexagon/htp/main.c
+@@ -28,6 +28,9 @@
+ #include "ggml-common.h"
+ #include "hex-bitmap.h"
+ #include "htp-ctx.h"
++#ifdef YHX_OPEN
++#include "yhx_join.h"
++#endif
+ #include "htp-ops.h"
+ #include "htp-vtcm.h"
+ #include "htp_iface.h"
+@@ -743,6 +746,7 @@
+     ctx->main_stack = NULL;
+     ctx->main_thread = 0;
+     atomic_store(&ctx->killed, false);
++    atomic_store(&ctx->main_exited, false);
+ 
+     if (!use_callbacks) {
+         // Start main compute thread
+@@ -778,15 +782,22 @@
+ 
+     if (ctx->main_thread) {
+         atomic_store(&ctx->killed, true);
++#ifdef YHX_OPEN
++        // An idle DSP sleeps once this thread blocks, and then the main thread's peek timeout never fires.
++        if (!yhx_wait_exited(&ctx->main_exited, YHX_MAIN_EXIT_WAIT_US)) {
++            FARF(ALWAYS, "yhx: main thread still running after %u us; joining", YHX_MAIN_EXIT_WAIT_US);
++        }
++#endif
+         int status;
+         (void) qurt_thread_join(ctx->main_thread, &status);
+         ctx->main_thread = 0;
+     }
+ 
++    int close_err = 0;
+     int err = dspqueue_close(ctx->dsp_queue); ctx->dsp_queue = NULL;
+     if (err != 0) {
+         FARF(ERROR, "Queue close failed with 0x%08x", (unsigned) err);
+-        return err;
++        close_err = err;
+     }
+ 
+     work_queue_free(ctx->hvx_queue);
+@@ -831,7 +842,7 @@
+     free(ctx);
+     h->ctx = NULL;
+ 
+-    return AEE_SUCCESS;
++    return close_err;
+ }
+ 
+ AEEResult htp_iface_hwinfo(remote_handle64 handle, uint32_t * n_threads, uint32_t * n_hvx, uint32_t * n_hmx, uint64_t * vtcm_size) {
+@@ -1589,5 +1600,6 @@
+         }
+     }
+ 
++    atomic_store(&ctx->main_exited, true);
+     FARF(HIGH, "htp-main-thread: stopped");
+ }

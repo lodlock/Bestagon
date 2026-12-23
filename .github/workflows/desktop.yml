@@ -1,0 +1,21 @@
+name: Desktop tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  # Needs no Hexagon compiler. The hashes are checked by the "Reproduce" workflow.
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh fetch-ggml.sh "$RUNNER_TEMP/ggml"
+      - name: Tests
+        run: |
+          export GGML_DIR="$RUNNER_TEMP/ggml" EXTRA_PATCHES="$PWD/validation/ggml-hexagon-sin.patch"
+          OUT="$RUNNER_TEMP/host" sh host-test/run_host_tests.sh
+          OUT="$RUNNER_TEMP/stop" sh host-test/run_stop_test.sh
+          for v in 1 2 2n; do PART=model VARIANTS=$v OUT="$RUNNER_TEMP/m$v" sh host-test/run_sync_test.sh; done
+          OUT="$RUNNER_TEMP/coh2" sh probe/coh2/test_desktop.sh

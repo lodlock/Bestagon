@@ -1,0 +1,30 @@
+name: Reproduce the validated libraries
+# Builds the pinned compiler (about an hour or more the first time, then cached) and compares all hashes. No library is uploaded.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  hashes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: tools
+        with:
+          path: |
+            ~/tools/llvm-install
+            ~/tools/llvm-release
+          key: tools-${{ hashFiles('toolchain.env', 'build-llvm.sh') }}
+      - if: steps.tools.outputs.cache-hit != 'true'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build zstd && sh build-llvm.sh ~/tools
+      - run: sh fetch-ggml.sh "$RUNNER_TEMP/ggml"
+      - run: |
+          . ./toolchain.env
+          export HEX_LLVM="$HOME/tools/llvm-install" HEX_LLVM_RELEASE="$HOME/tools/llvm-release/$LLVM_RELEASE_SUBDIR"
+          export GGML_DIR="$RUNNER_TEMP/ggml" EXTRA_PATCHES="$PWD/validation/ggml-hexagon-sin.patch"
+          JOBS=4 OUT="$RUNNER_TEMP/verify" sh verify-builds.sh
+          OUT="$RUNNER_TEMP/isolation" sh host-test/run_isolation_test.sh

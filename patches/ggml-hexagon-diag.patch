@@ -1,0 +1,63 @@
+DIAGNOSTIC ONLY (build-dsp.sh DIAG=1 or FAULT_INJECT=1), never in an ordinary library: per-batch cache counters in the
+response, and with FAULT_INJECT one controlled stop inside a batch (shim/include/yhx_diag.h). Applied after
+ggml-hexagon-sync-exp.patch. MIT, like ggml.
+
+--- a/src/ggml-hexagon/htp/main.c
++++ b/src/ggml-hexagon/htp/main.c
+@@ -9,6 +9,7 @@
+ #ifdef YHX_OPEN
+ #include "yhx_open.h"
+ #include "yhx_sync.h"
++#include "yhx_diag.h"
+ #endif
+ #include <HAP_ps.h>
+ #include <HAP_dcvs.h>
+@@ -1390,6 +1391,11 @@
+     dspqueue_t queue = ctx->dsp_queue;
+     int err;
+ 
++    struct htp_opbatch_req yhx_req = *req;
++    struct yhx_diag_batch  yhx_diag;
++    yhx_diag_begin(&yhx_diag, &yhx_req, ctx);
++    req = &yhx_req;
++
+     const uint32_t n_bufs = req->n_bufs;
+     const uint32_t n_tens = req->n_tensors;
+     const uint32_t n_ops  = req->n_ops;
+@@ -1464,6 +1470,13 @@
+     for (uint32_t i = 0; i < n_ops; i++) {
+         struct profile_data prof;
+ 
++        const int yhx_fault = yhx_diag_op(&yhx_diag, ctx, i, ops[i].opcode);
++        if (yhx_fault) {
++            htp_ops_context_set_status(octx, HTP_STATUS_INTERNAL_ERR);
++            if (yhx_fault == 2) break;
++            continue;
++        }
++
+         profile_start(ctx->profiler, &prof);
+ 
+         op_status = proc_op_req(octx, bufs, n_bufs, tens, i, &ops[i]);
+@@ -1496,10 +1509,12 @@
+     }
+     work_queue_suspend(ctx->hvx_queue);
+ 
++    const int yhx_abandon = yhx_diag_drained(&yhx_diag, ctx, tens, n_tens, ops, n_ops);
++
+     // Flush remaining dirty tensors at the end of the batch
+     htp_trace_event_start(&ctx->trace[0], HTP_TRACE_EVT_L2FLUSH, 0);
+ #ifdef YHX_OPEN
+-    yhx_sync_end(tens, n_tens, ops, n_ops);
++    if (!yhx_abandon) yhx_sync_end(tens, n_tens, ops, n_ops);
+ #else
+     qurt_mem_cache_clean((qurt_addr_t) 0, 0, QURT_MEM_CACHE_FLUSH_INVALIDATE_ALL, QURT_MEM_DCACHE);
+ #endif
+@@ -1526,6 +1541,8 @@
+         }
+     }
+ 
++    yhx_diag_report(&yhx_diag, &rsp);
++
+     struct dspqueue_buffer write_dbuf = *dbuf;
+     write_dbuf.flags = DSPQUEUE_BUFFER_FLAG_FLUSH_SENDER | DSPQUEUE_BUFFER_FLAG_INVALIDATE_RECIPIENT;
+ 

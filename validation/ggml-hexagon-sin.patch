@@ -1,0 +1,116 @@
+YuE2-Android build-time patch for ggml (yue2.cpp's ggml fork, pinned at 9b044a1d). MIT, like ggml.
+Adds GGML_OP_SIN (f32) to the Hexagon NPU backend so the VAE's snake activation
+(x + sin^2(x*a)/b, 43 per decode) stays on the NPU instead of splitting the graph back to the CPU.
+The kernel reuses ggml-hexagon's own hvx_vec_sincos_f32 (htp/hvx-sin-cos.h).
+Applied by yue2-runtime/src/main/cpp/CMakeLists.txt to a copy of ggml in the build folder;
+the submodule itself is never modified.
+
+diff --git a/src/ggml-hexagon/htp-kparams.cpp b/src/ggml-hexagon/htp-kparams.cpp
+index 41ec31b6..827a11af 100644
+--- a/src/ggml-hexagon/htp-kparams.cpp
++++ b/src/ggml-hexagon/htp-kparams.cpp
+@@ -43,6 +43,7 @@ htp_op_code htp_op_remap(const struct ggml_tensor * t) {
+         case GGML_OP_LEAKY_RELU:      return HTP_OP_LEAKY_RELU;
+         case GGML_OP_SQR:             return HTP_OP_SQR;
+         case GGML_OP_SQRT:            return HTP_OP_SQRT;
++        case GGML_OP_SIN:             return HTP_OP_SIN;
+         case GGML_OP_LOG:             return HTP_OP_UNARY_LOG;
+         case GGML_OP_SOFT_MAX:        return HTP_OP_SOFTMAX;
+         case GGML_OP_SSM_CONV:        return HTP_OP_SSM_CONV;
+diff --git a/src/ggml-hexagon/htp/htp-ops.h b/src/ggml-hexagon/htp/htp-ops.h
+index c7098209..e258bf9a 100644
+--- a/src/ggml-hexagon/htp/htp-ops.h
++++ b/src/ggml-hexagon/htp/htp-ops.h
+@@ -132,6 +132,7 @@ enum htp_op_code {
+     HTP_OP_TIMESTEP_EMBEDDING,
+     HTP_OP_MUL_MAT_NX_GLU,
+     HTP_OP_MUL_ID,
++    HTP_OP_SIN,
+     HTP_OP_INVALID
+ };
+ 
+diff --git a/src/ggml-hexagon/htp/main.c b/src/ggml-hexagon/htp/main.c
+index 34fa3733..b6dfe098 100644
+--- a/src/ggml-hexagon/htp/main.c
++++ b/src/ggml-hexagon/htp/main.c
+@@ -978,6 +978,7 @@ static int execute_op(struct htp_ops_context * octx) {
+         case HTP_OP_LEAKY_RELU:
+         case HTP_OP_SQR:
+         case HTP_OP_SQRT:
++        case HTP_OP_SIN:
+         case HTP_OP_UNARY_SOFTPLUS:
+         case HTP_OP_UNARY_SIGMOID:
+         case HTP_OP_UNARY_SILU:
+diff --git a/src/ggml-hexagon/htp/unary-ops.c b/src/ggml-hexagon/htp/unary-ops.c
+index 223035fb..00c6e2e6 100644
+--- a/src/ggml-hexagon/htp/unary-ops.c
++++ b/src/ggml-hexagon/htp/unary-ops.c
+@@ -1644,6 +1644,40 @@ static void sqr_f32(const void * restrict src,
+     }
+ }
+ 
++// YuE2-Android: element-wise sine (f32 only), used by the VAE snake activation.
++static inline void unary_sin_f32_aa(uint8_t * restrict dst, const uint8_t * restrict src, uint32_t n) {
++    const HVX_Vector * restrict vsrc = (const HVX_Vector *) src;
++    HVX_Vector * restrict       vdst = (HVX_Vector *) dst;
++
++    const uint32_t nvec = n / VLEN_FP32;
++    const uint32_t nloe = n % VLEN_FP32;
++
++    HVX_Vector vcos, vsin;
++    for (uint32_t i = 0; i < nvec; i++) {
++        hvx_vec_sincos_f32(vsrc[i], &vcos, &vsin);
++        vdst[i] = vsin;
++    }
++    if (nloe) {
++        hvx_vec_sincos_f32(vsrc[nvec], &vcos, &vsin);
++        hvx_vec_store_a(&vdst[nvec], nloe * sizeof(float), vsin);
++    }
++}
++
++static void sin_f32(const void * restrict src,
++                    void * restrict dst,
++                    const uint32_t num_rows,
++                    const uint32_t ne0,
++                    const struct htp_unary_context * uctx) {
++    htp_unary_op_preamble;
++
++    for (uint32_t ir = 0; ir < num_rows; ir++) {
++        const uint8_t * restrict src_local = (const uint8_t *)src + (ir * src0_row_size_aligned);
++        uint8_t * restrict dst_local       = (uint8_t *)dst + (ir * dst_row_size_aligned);
++
++        unary_sin_f32_aa(dst_local, src_local, ne0);
++    }
++}
++
+ static void sqrt_f32(const void * restrict src,
+                      void * restrict dst,
+                      const uint32_t num_rows,
+@@ -3810,6 +3844,7 @@ static int execute_op_unary(struct htp_ops_context * octx) {
+         case HTP_OP_LEAKY_RELU:       op_type = is_f16 ? "leaky-relu-f16"      : "leaky-relu-f32";      break;
+         case HTP_OP_SQR:              op_type = is_f16 ? "sqr-f16"             : "sqr-f32";             break;
+         case HTP_OP_SQRT:             op_type = is_f16 ? "sqrt-f16"            : "sqrt-f32";            break;
++        case HTP_OP_SIN:              op_type = "sin-f32";                                                break;
+         case HTP_OP_UNARY_NEG:        op_type = is_f16 ? "neg-f16"             : "neg-f32";             break;
+         case HTP_OP_UNARY_EXP:        op_type = is_f16 ? "exp-f16"             : "exp-f32";             break;
+         case HTP_OP_UNARY_SIGMOID:    op_type = is_f16 ? "sigmoid-f16"         : "sigmoid-f32";         break;
+@@ -4013,6 +4048,7 @@ static int execute_op_unary(struct htp_ops_context * octx) {
+             case HTP_OP_LEAKY_RELU:       compute_func = (void *) leaky_relu_f32;  break;
+             case HTP_OP_SQR:              compute_func = (void *) sqr_f32;         break;
+             case HTP_OP_SQRT:             compute_func = (void *) sqrt_f32;        break;
++            case HTP_OP_SIN:              compute_func = (void *) sin_f32;         break;
+             case HTP_OP_UNARY_NEG:        compute_func = (void *) neg_f32;         break;
+             case HTP_OP_UNARY_EXP:        compute_func = (void *) (has_scale_bias ? exp_scale_bias_f32        : exp_f32);        break;
+             case HTP_OP_UNARY_SIGMOID:    compute_func = (void *) (has_scale_bias ? sigmoid_scale_bias_f32    : sigmoid_f32);    break;
+diff --git a/src/ggml-hexagon/htp/unary-ops.h b/src/ggml-hexagon/htp/unary-ops.h
+index 0dda17b0..5d2b1dcc 100644
+--- a/src/ggml-hexagon/htp/unary-ops.h
++++ b/src/ggml-hexagon/htp/unary-ops.h
+@@ -52,6 +52,7 @@ static inline bool htp_op_is_unary(uint32_t opcode) {
+         case HTP_OP_SCALE:
+         case HTP_OP_SQR:
+         case HTP_OP_SQRT:
++        case HTP_OP_SIN:
+         case HTP_OP_UNARY_NEG:
+         case HTP_OP_UNARY_EXP:
+         case HTP_OP_UNARY_SIGMOID:

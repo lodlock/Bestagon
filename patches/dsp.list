@@ -1,0 +1,8 @@
+# Patches of the DSP library, in the order they are applied (after EXTRA_PATCHES of build-dsp.sh). Read by patches/list.sh.
+# base = always; any other word = only when that build option is on.
+base      ggml-hexagon-open.patch
+td_trace  ggml-hexagon-hmx-attest.patch
+base      ggml-hexagon-shutdown.patch
+td_trace  ggml-hexagon-td-trace.patch
+sync      ggml-hexagon-sync-exp.patch
+diag      ggml-hexagon-diag.patch
