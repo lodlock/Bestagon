@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Builds the pinned clang + lld (Hexagon target only) and fetches the pinned release toolchain.
-# Usage: build-llvm.sh <work dir>     (needs git, cmake >= 3.20, ninja, a C++17 compiler, curl, zstd, tar)
+# Usage: build-llvm.sh <work dir>     (needs git, cmake >= 3.31, ninja, a C++17 compiler, curl, zstd, tar)
 # Prints the two directories build-dsp.sh needs.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)

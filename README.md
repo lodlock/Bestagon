@@ -10,7 +10,7 @@ Bestagon is not a machine learning library or a fork of ggml. It is a set of dec
 
 ## Build
 
-On x86-64 Linux (WSL works), with git, cmake 3.20 or later, ninja, a C++17 compiler, python3, patch, curl, zstd and tar:
+On x86-64 Linux (WSL works), with git, cmake 3.31 or later (Ubuntu 24.04 has 3.28; get it from cmake.org), ninja, a C++17 compiler, python3, patch, curl, zstd and tar:
 
 ```sh
 sh build-llvm.sh ~/bestagon-tools     # once; builds the pinned clang and lld, prints HEX_LLVM and HEX_LLVM_RELEASE
