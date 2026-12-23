@@ -4,6 +4,8 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: [toolchain.env, build-llvm.sh, .github/workflows/reproduce.yml]
 permissions:
   contents: read
 jobs:
