@@ -101,7 +101,20 @@ static void copy(const struct xfer *x) {
         memmove(d, s, n);
     }
 }
+/* A transfer here takes microseconds, and a busy desktop may give the load threads no processor for much longer. So a transfer
+ * lasts until each kind of load that runs has done a round; a load that does not move for a second is left to the host to report. */
+static atomic_uint g_end, g_hvx_rounds[COH2_NHVX], g_hmx_rounds;
+static void hvx_entry(void *arg);
+static void hmx_entry(void *arg);
+static uint32_t hvx_rounds(void);
+static atomic_int g_alive[2]; /* load threads: HVX, HMX */
+static void let_load_run(void) {
+    const uint32_t t0 = now_us(), v0 = hvx_rounds(), h0 = atomic_load(&g_hmx_rounds);
+    while (!atomic_load(&g_end) && now_us() - t0 < 1000000u &&
+           ((atomic_load(&g_alive[0]) > 0 && hvx_rounds() == v0) || (atomic_load(&g_alive[1]) > 0 && atomic_load(&g_hmx_rounds) == h0))) usleep(20);
+}
 static int hw_done(int q) {
+    if (g_dq[q].polls == 0) let_load_run();
     if (g_dq[q].polls++ < 3) return 0;
     if (defect() == 9 && g_dq[q].n > 200) return 0;
     if (q && defect() == 5) return 1;
@@ -140,11 +153,20 @@ static void hw_pause(void) { usleep(10); }
 
 typedef pthread_t qurt_thread_t;
 struct thr { void (*fn)(void *); void *arg; };
-static void *thr_main(void *p) { struct thr t = *(struct thr *) p; free(p); t.fn(t.arg); return NULL; }
+static int load_kind(void (*fn)(void *)) { return fn == hvx_entry ? 0 : fn == hmx_entry ? 1 : -1; }
+static void *thr_main(void *p) {
+    struct thr t = *(struct thr *) p;
+    free(p); t.fn(t.arg);
+    if (load_kind(t.fn) >= 0) atomic_fetch_sub(&g_alive[load_kind(t.fn)], 1);
+    return NULL;
+}
 static int hw_thread(qurt_thread_t *t, void *stack, uint32_t size, void (*fn)(void *), void *arg) {
     (void) stack; (void) size;
     struct thr *p = malloc(sizeof *p); p->fn = fn; p->arg = arg;
-    return pthread_create(t, NULL, thr_main, p);
+    if (load_kind(fn) >= 0) atomic_fetch_add(&g_alive[load_kind(fn)], 1);
+    const int rc = pthread_create(t, NULL, thr_main, p);
+    if (rc && load_kind(fn) >= 0) atomic_fetch_sub(&g_alive[load_kind(fn)], 1);
+    return rc;
 }
 static int qurt_thread_join(qurt_thread_t t, int *st) { (void) st; return pthread_join(t, NULL); }
 #define QURT_HVX_MODE_128B 1

@@ -15,9 +15,10 @@ gcc -std=gnu11 -O2 -Wall -Wextra -Wno-unused-function -DCOH2_MODEL -fPIC -shared
 gcc -std=gnu11 -O2 -Wall -Wextra coh2_host.c -o "$OUT/coh2_host" -ldl
 D="0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16"
 export OUT
-# at most 6 at a time: each has up to 6 busy threads
-for d in $D; do echo copy $d; echo dma $d; done | xargs -P "${JOBS:-6}" -L 1 sh -c 'rc=0; big=0; [ $2 != 0 ] || big=1
-    COH2_DEFECT=$2 LD_LIBRARY_PATH="$OUT" timeout 200 "$OUT/coh2_host" . suite=$1 rounds=4 big=$big > "$OUT/$1$2.txt" 2>&1 || rc=$?; echo $rc > "$OUT/$1$2.rc"' _
+# each has up to 6 busy threads: one at a time for every 4 processors, at most 6. The time limit only ends a run that hangs.
+J=$(( $(nproc) / 4 )); [ $J -ge 1 ] || J=1; [ $J -le 6 ] || J=6
+for d in $D; do echo copy $d; echo dma $d; done | xargs -P "${JOBS:-$J}" -L 1 sh -c 'rc=0; big=0; [ $2 != 0 ] || big=1
+    COH2_DEFECT=$2 LD_LIBRARY_PATH="$OUT" timeout 900 "$OUT/coh2_host" . suite=$1 rounds=4 big=$big > "$OUT/$1$2.txt" 2>&1 || rc=$?; echo $rc > "$OUT/$1$2.rc"' _
 bad=0
 for u in dma copy; do for d in $D; do
     want=1
