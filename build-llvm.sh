@@ -8,6 +8,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/toolchain.env"
 W=${1:?usage: build-llvm.sh <work dir>}
 mkdir -p "$W" && cd "$W" && W=$(pwd)
+# first the download, so that a failure shows before the long build
+REL=$(basename "$LLVM_RELEASE_URL")
+[ -f "$REL" ] || { curl -sSfL --retry 3 -o "$REL.part" "$LLVM_RELEASE_URL" && mv "$REL.part" "$REL"; }
+echo "$LLVM_RELEASE_SHA256  $REL" | sha256sum -c - >/dev/null
+[ -d "$W/llvm-release/$LLVM_RELEASE_SUBDIR" ] || { mkdir -p llvm-release; zstd -dc "$REL" | tar -x -C llvm-release; }
 if [ ! -d llvm-src/.git ]; then
     git init -q llvm-src
     git -C llvm-src remote add origin "$LLVM_REPO"
@@ -19,9 +24,5 @@ cmake -G Ninja -S llvm-src/llvm -B llvm-build -DCMAKE_BUILD_TYPE=Release -DLLVM_
     -DLLVM_TARGETS_TO_BUILD=Hexagon -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_BENCHMARKS=OFF \
     -DLLVM_INCLUDE_EXAMPLES=OFF -DLLVM_ENABLE_ASSERTIONS=OFF -DCMAKE_INSTALL_PREFIX="$W/llvm-install" >/dev/null
 ninja -C llvm-build install-clang install-lld install-clang-resource-headers >/dev/null
-REL=$(basename "$LLVM_RELEASE_URL")
-[ -f "$REL" ] || curl -sSfL -o "$REL" "$LLVM_RELEASE_URL"
-echo "$LLVM_RELEASE_SHA256  $REL" | sha256sum -c - >/dev/null
-[ -d "$W/llvm-release/$LLVM_RELEASE_SUBDIR" ] || { mkdir -p llvm-release; zstd -dc "$REL" | tar -x -C llvm-release; }
 echo "HEX_LLVM=$W/llvm-install"
 echo "HEX_LLVM_RELEASE=$W/llvm-release/$LLVM_RELEASE_SUBDIR"

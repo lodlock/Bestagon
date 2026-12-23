@@ -114,8 +114,8 @@ The attribute block of 256 bytes is opaque, as in lightforge; no field is read o
 | Halide | `bd5b85fd402b` * | MIT | declarations, re-written | `third_party/licenses/` |
 | tinygrad | `0222baafcf1a` * | MIT | declarations, re-written | `third_party/licenses/` |
 | LibreStatic/lightforge-hvx | `18022c06b2ae` | MIT | names, declarations, re-written | `third_party/licenses/` |
-| compiler-rt builtins | LLVM 23.1.6 | Apache-2.0 with LLVM exception | object code, linked in | in LLVM; the exception waives notices for this use |
-| picolibc headers | LLVM 23.1.6 package | BSD-style | headers at build time (question 9) | in each header |
+| compiler-rt builtins | LLVM 23.1.6, as built by [qualcomm/toolchain_for_hexagon](https://github.com/qualcomm/toolchain_for_hexagon) | Apache-2.0 with LLVM exception | object code, linked in | in LLVM; the exception waives notices for this use |
+| picolibc headers | the same package | BSD-style | headers at build time (question 9) | in each header |
 | clang, lld | `68cfe8c439c0` | Apache-2.0 with LLVM exception | build tool | in LLVM |
 
 \* Not noted at the time. Found on 23 Dec 2026: our copy is identical to the file at this upstream commit.

@@ -17,7 +17,7 @@ Copyright (c) 2026 lodlock. MIT License, see LICENSE. Exceptions and third-party
 - The FastRPC message format of htp_iface, re-written by hand after studying QAIC (https://github.com/qualcomm/QAIC,
   commit a66a0019fb488abae955bbc9b3a9de3dc15962d0), Copyright (c) Qualcomm Technologies, Inc. and/or its
   subsidiaries, BSD-3-Clause-Clear. Licence text: third_party/licenses/QAIC-BSD-3-Clause-Clear.txt.
-- picolibc C library headers from the LLVM 23.1.6 Hexagon toolchain are read when the library is built (BSD-style
+- picolibc C library headers from the LLVM 23.1.6 toolchain of qualcomm/toolchain_for_hexagon are read when the library is built (BSD-style
   notices in each header); no picolibc code is linked.
 
 Five function names were first read from the import list of our own SDK-built library, and this was not a clean-room
