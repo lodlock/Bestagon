@@ -9,13 +9,25 @@ jobs:
   desktop:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {test: host, run: sh host-test/run_host_tests.sh}
+          - {test: stop, run: sh host-test/run_stop_test.sh}
+          - {test: sync-1, run: PART=model VARIANTS=1 sh host-test/run_sync_test.sh}
+          - {test: sync-2, run: PART=model VARIANTS=2 sh host-test/run_sync_test.sh}
+          - {test: sync-2n, run: PART=model VARIANTS=2n sh host-test/run_sync_test.sh}
+          - {test: coh2, run: sh probe/coh2/test_desktop.sh}
+    name: ${{ matrix.test }}
     steps:
       - uses: actions/checkout@v4
       - run: sh fetch-ggml.sh "$RUNNER_TEMP/ggml"
-      - name: Tests
+      - name: Test
         run: |
-          export GGML_DIR="$RUNNER_TEMP/ggml" EXTRA_PATCHES="$PWD/validation/ggml-hexagon-sin.patch"
-          OUT="$RUNNER_TEMP/host" sh host-test/run_host_tests.sh
-          OUT="$RUNNER_TEMP/stop" sh host-test/run_stop_test.sh
-          for v in 1 2 2n; do PART=model VARIANTS=$v OUT="$RUNNER_TEMP/m$v" sh host-test/run_sync_test.sh; done
-          OUT="$RUNNER_TEMP/coh2" sh probe/coh2/test_desktop.sh
+          export GGML_DIR="$RUNNER_TEMP/ggml" EXTRA_PATCHES="$PWD/validation/ggml-hexagon-sin.patch" OUT="$RUNNER_TEMP/out"
+          rc=0; (${{ matrix.run }}) > "$RUNNER_TEMP/log" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/log"
+          # the reason, also for readers who are not signed in
+          [ $rc = 0 ] || echo "::error::exit $rc%0A$({ grep -E 'FAIL|rror|WARNING' "$RUNNER_TEMP/log" | head -20; tail -15 "$RUNNER_TEMP/log"; } | cut -c1-300 | sed 's/%/%25/g' | sed ':a;N;$!ba;s/\n/%0A/g')"
+          exit $rc
