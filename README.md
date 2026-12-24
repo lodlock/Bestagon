@@ -3,8 +3,11 @@
 Builds the Hexagon NPU library of [ggml](https://github.com/ggml-org/ggml) (`ggml-hexagon`) for Snapdragon phones **without the Qualcomm Hexagon SDK**, using upstream LLVM.
 It also replaces the parts of ggml's Android side that need the SDK.
 
-**Experimental.** The v81 library runs on one phone model, a OnePlus 15 (Snapdragon SM8850), where it has generated the same tokens and audio in every cache mode. Nothing else has been tried on hardware:
+**Experimental.** The v81 library runs on one phone model, a OnePlus 15 (Snapdragon SM8850). Earlier versions, up to v0.1.1, generated the same tokens and audio there in every cache mode; the library of v0.1.2 has only had a short test, in which some F32 x F16 multiplications still failed. Nothing else has been tried on hardware:
 see [VALIDATION.md](VALIDATION.md). There are no compiled downloads; you build the library yourself.
+
+**Up to v0.1.1 the library gives wrong results** for weights in Q4_1, Q5_1, Q4_K, Q5_K, Q6_K and NVFP4, which files named Q4_0 often contain too. The cause was a fault in LLVM, which v0.1.2 corrects in the compiler it builds.
+With an older version set `GGML_HEXAGON_MM_SELECT=2`, ggml's 16-bit route.
 
 Bestagon is not a machine learning library or a fork of ggml. It is a set of declarations, a small runtime and patches for one pinned ggml version. It is not affiliated with Qualcomm.
 
@@ -13,7 +16,7 @@ Bestagon is not a machine learning library or a fork of ggml. It is a set of dec
 On x86-64 Linux (WSL works), with git, cmake 3.31 or later (Ubuntu 24.04 has 3.28; get it from cmake.org), ninja, a C++17 compiler, python3, patch, curl, zstd and tar:
 
 ```sh
-sh build-llvm.sh ~/bestagon-tools     # once; builds the pinned clang and lld, prints HEX_LLVM and HEX_LLVM_RELEASE
+sh build-llvm.sh ~/bestagon-tools     # once; builds the pinned clang and lld with a correction, prints HEX_LLVM and HEX_LLVM_RELEASE
 export HEX_LLVM=... HEX_LLVM_RELEASE=...
 sh fetch-ggml.sh ~/bestagon-ggml      # once; the pinned ggml, prints GGML_DIR
 export GGML_DIR=...
@@ -21,10 +24,10 @@ export EXTRA_PATCHES="$PWD/validation/ggml-hexagon-sin.patch"
 OUT=out sh build-dsp.sh               # out/libggml-htp-v81.so, manifest.json, SHA256SUMS
 ```
 
-The default build should print `c55ed4c5…ca41`, the validated library. The result does not depend on the folder it is built in. `sh verify-builds.sh` rebuilds all 16 known configurations and compares their hashes.
+The default build should print `dc24ce65…bb79`. A compiler from v0.1.1 or earlier is refused: run `build-llvm.sh` again. The result does not depend on the folder it is built in. `sh verify-builds.sh` rebuilds all 16 known configurations and compares their hashes.
 
 **Always set `GGML_DIR` and `EXTRA_PATCHES`** (empty, `EXTRA_PATCHES=`, means none): their defaults are paths of the project Bestagon came from. The patch in `validation/` adds a sine operation.
-The validated hashes include it; without it you get a different library that has not been tested on a phone.
+The known hashes include it; without it you get a different library that has not been tested on a phone.
 
 ## Options
 
@@ -53,7 +56,7 @@ The other parts of `run_sync_test.sh` need [yue2.cpp](https://github.com/Serveur
 
 ## Licence and origin
 
-MIT, except for `probe/yhx_hmx_v2_power.h` and `probe/yhx_hmx_v2_skel.c` (Apache-2.0) and the headers in `third_party/fastrpc` (BSD-3-Clause). Notices: [NOTICE](NOTICE).
+MIT, except for `probe/yhx_hmx_v2_power.h` and `probe/yhx_hmx_v2_skel.c` (Apache-2.0), `patches/llvm-hexagon-qfp-restore.patch` (Apache-2.0 with LLVM exception) and the headers in `third_party/fastrpc` (BSD-3-Clause). Notices: [NOTICE](NOTICE).
 
 No SDK file is included or read. **This is not a clean-room project, and no lawyer has reviewed it.** Where each declaration comes from, and what remains uncertain, is in [PROVENANCE.md](PROVENANCE.md).
 Read it before you pass on a compiled library.

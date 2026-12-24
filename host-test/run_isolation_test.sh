@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Shows that the default DSP library is built without the Hexagon SDK, and that its needs are the documented ones. Under a minute.
-#   1. Built with SDK variables that point to nothing, it has the validated hash (first line of ../builds.txt).
+#   1. Built with SDK variables that point to nothing, it has the known hash (first line of ../builds.txt).
 #   2. Every header the compiler read comes from this folder, ggml, clang or picolibc.
 #   3. Its imports are exactly those of ../shim/imports.txt; none is an interface that has no open declaration.
 #   4. It holds no compiler ident or name of the SDK, and refuses extended buffers: the reason for GGML_HEXAGON_DMA64=0.
@@ -18,7 +18,7 @@ unset ARCH SYNC_EXP SYNC_STATS DIAG FAULT_INJECT PWR_EXP COPY_EXP TD_TRACE
 HEXAGON_SDK_ROOT=/nonexistent HEXAGON_TOOLS_ROOT=/nonexistent DEFAULT_HEXAGON_TOOLS_ROOT=/nonexistent DEPS=1 OUT="$OUT/dsp" sh "$OPEN_DIR/build-dsp.sh" > "$OUT/build.log" 2>&1
 L="$OUT/dsp/libggml-htp-v81.so"
 want=$(tr -d '\r' < "$OPEN_DIR/builds.txt" | awk '!/^#/ { print $1; exit }')
-[ "$(sha256sum "$L" | cut -d' ' -f1)" = "$want" ] && ok "validated hash $want" || fail "other hash than the first line of builds.txt"
+[ "$(sha256sum "$L" | cut -d' ' -f1)" = "$want" ] && ok "known hash $want" || fail "other hash than the first line of builds.txt"
 (cd "$OUT/dsp" && sha256sum -c SHA256SUMS > /dev/null) && python3 -I -m json.tool "$OUT/dsp/manifest.json" > /dev/null && grep -q "$want" "$OUT/dsp/manifest.json" && ok "manifest.json" || fail "manifest.json"
 
 # foreign <file with header paths>: prints those from anywhere else

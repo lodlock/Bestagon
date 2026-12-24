@@ -9,9 +9,10 @@ Applies when the DSP library comes from `build-dsp.sh`. The SDK-built library ha
 | 1 | **`GGML_HEXAGON_DMA64=0`**, set before ggml's Hexagon backend starts | On v81 ggml maps every buffer as "extended" unless told not to. That needs `HAP_mem_request`, which has no open declaration. The library refuses such a buffer ("extended mmap is unsupported"). What the app then shows has not been recorded | The engine, when built with `YUE2_HEXAGON_OPEN_HOST` (`yue2_hexagon_env.h`; it replaces another value). **With an SDK-built host and the open library, whoever sets up the process must do it** (`wrap.sh` in our test APKs) |
 | 2 | **No single buffer above 2 GiB** | `HAP_mmap` takes a 32-bit length, and ggml's code stops the DSP process with `abort()` above 2 GiB | ggml's defaults: 512 MiB for compute, 1 GiB for weights and KV. Do not raise `GGML_HEXAGON_MBUF` beyond 2 GiB |
 | 3 | **Host and library from the same ggml and the same patches** | Operations travel as numbers from `htp-ops.h`. A difference runs the wrong operation, **without an error** | Nobody at run time. `manifest.json` records `interface_sha256` and every patch; compare it before packaging. A check when the session opens is a later milestone, as it changes the library |
-| 4 | **A library for the phone's Hexagon version** | Only v81 has run. v79 builds but has never run; v73 and v75 have not been built | "Automatic" must log FALLBACK and use the CPU, "NPU only" must fail. Not tested with an app that has only the v81 library |
+| 4 | **A library for the phone's Hexagon version** | Only v81 has run. v79 builds but has never run; v73 and v75 do not compile | "Automatic" must log FALLBACK and use the CPU, "NPU only" must fail. Not tested with an app that has only the v81 library |
 | 5 | **The library as a file** in the folder of `GGML_HEXAGON_LIBHTP_DIR` and `ADSP_LIBRARY_PATH` | The driver opens it by path. The open host cannot set the search path through the driver, only by environment | `Yue2EngineService`; the APK must unpack its native libraries |
 | 6 | **No `DIAG`, `FAULT_INJECT` or `TD_TRACE` build in an app** | They need a matching host, and one of them can stop a batch on purpose | `manifest.json`, `options` |
+| 7 | **A compiler with `patches/llvm-hexagon-qfp-restore.patch`** | Without it LLVM compiles the conversion of Q4_1, Q5_1, Q4_K, Q5_K, Q6_K and NVFP4 weights wrongly, and ggml's default route (`GGML_HEXAGON_MM_SELECT=3`) gives wrong results **without an error**. This is so in every library up to v0.1.1; set `GGML_HEXAGON_MM_SELECT=2` with those | `build-llvm.sh` applies it, `build-dsp.sh` refuses a compiler without it, `manifest.json` records `llvm_patch_sha256` |
 
 ## Different from the SDK-built library
 
@@ -24,6 +25,10 @@ Applies when the DSP library comes from `build-dsp.sh`. The SDK-built library ha
 | HMX | on, after its own power vote. If the vote fails it says so and uses HVX |
 | Profiling | operation times work; PMU counters and ETM do not |
 | End of the session | `ggml_backend_hexagon_shutdown()`. Afterwards the backend cannot be started again in that process |
+
+## The matrix route is ggml's choice
+
+`GGML_HEXAGON_MM_SELECT` is ggml's own variable. Bestagon does not change its default, `3` (integer HMX, then FP16 HMX, then HVX). `2` leaves out the integer route and remains the fallback. F32 x F16 with 4 columns can fail on either: `VALIDATION.md`.
 
 ## Does not matter
 

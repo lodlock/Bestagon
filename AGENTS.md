@@ -29,6 +29,8 @@ They apply to any agent or person changing this project, and come from the owner
 - A new or changed declaration needs an open source with a pinned commit. Follow "Adding or changing an interface" in `PROVENANCE.md`.
 - Optimisation, restructuring and wider hardware tests wait until the owner asks for them.
 
+A change to `toolchain.env` or `patches/llvm-*.patch` needs a new compiler: run `build-llvm.sh` first.
+
 After any change to `shim/`, `patches/` or the build, run these on Linux or WSL, with the variables of the README set and `EXTRA_PATCHES` naming the patch in `validation/`:
 
 ```sh

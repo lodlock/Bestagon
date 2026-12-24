@@ -5,6 +5,9 @@ Copyright (c) 2026 lodlock. MIT License, see LICENSE. Exceptions and third-party
   Qualcomm Innovation Center, Inc.; licence in third_party/fastrpc/LICENSE.txt).
 - LLVM compiler-rt builtins linked into the DSP library (Apache-2.0 WITH LLVM-exception; the exception
   waives attribution for object code produced by the compiler and its runtime).
+- patches/llvm-hexagon-qfp-restore.patch changes LLVM (https://github.com/llvm/llvm-project, commit
+  68cfe8c439c0db14c04dc79a8773e10033e7101f) and quotes lines of it: Apache-2.0 WITH LLVM-exception, https://llvm.org/LICENSE.txt.
+  It changes the compiler only and is not part of the library.
 - Declarations and structure layouts re-written by hand from: Halide src/runtime/mini_qurt.h (MIT, Copyright (c)
   2012-2020 MIT CSAIL, Google, Facebook, Adobe, NVIDIA CORPORATION, and other contributors); tinygrad
   tinygrad/runtime/ops_dsp.py (MIT, Copyright (c) 2024, the tiny corp); lightforge-hvx (MIT, Copyright (c)

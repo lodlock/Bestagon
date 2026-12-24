@@ -1,0 +1,51 @@
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+A change to LLVM, applied by build-llvm.sh to the commit in toolchain.env.
+
+To handle a qf operand together with an IEEE one, HandleRefills() converts the qf operand to IEEE, does the
+operation, and converts the operand back if it is used later. It did that also when the result had been written to
+the operand's register, so the result was converted a second time, as if it were IEEE. In ggml-hexagon this gave
+wrong weights for Q4_1, Q5_1, Q4_K, Q5_K, Q6_K and NVFP4 on the integer HMX route.
+The subtraction also restored a 32-bit operand as a 16-bit one. Our library does not reach that case; not tested.
+
+diff --git a/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp b/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp
+index d4c26e2..6ad83aa 100644
+--- a/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp
++++ b/llvm/lib/Target/Hexagon/HexagonPostRAHandleQFP.cpp
+@@ -632,9 +632,10 @@ bool HexagonPostRAHandleQFP::HandleRefills() {
+                 .addReg(SrcOp1.getReg(), getRegState(SrcOp1))
+                 .addReg(SrcOp2Reg, getRegState(SrcOp2));
+       // If Op2 is not killed, it is used after this instruction.
+-      // convert it back to original qf form.
+-      if (!SrcOp2.isKill())
+-        insertIEEEToQF(&*(++MI->getIterator()), SrcOp2.getReg(), SrcOp2);
++      // convert it back to original qf form, unless the result replaced it.
++      if (!SrcOp2.isKill() && DestReg != SrcOp2Reg)
++        insertIEEEToQF(&*(++MI->getIterator()), SrcOp2.getReg(), SrcOp2,
++                       srcOpcode == Hexagon::V6_vsub_qf32);
+       return true;
+     };
+ 
+@@ -664,8 +665,9 @@ bool HexagonPostRAHandleQFP::HandleRefills() {
+                   .addReg(SrcOp1.getReg(), getRegState(SrcOp1))
+                   .addReg(SrcOp2Reg, getRegState(SrcOp2));
+         // If Op2 is not killed convert back to qf, since there
+-        // are uses for this qf op.
+-        if (!SrcOp2.isKill())
++        // are uses for this qf op. If the result was written to the same
++        // register, Op2 is gone and the result is already qf.
++        if (!SrcOp2.isKill() && DestReg != SrcOp2Reg)
+           insertIEEEToQF(&*(++MI->getIterator()), SrcOp2.getReg(), SrcOp2,
+                          true /* sf type reg */);
+ 
+@@ -715,8 +717,9 @@ bool HexagonPostRAHandleQFP::HandleRefills() {
+         LLVM_DEBUG(dbgs() << "\nInserting new instruction: ";
+                    MIB.getInstr()->dump());
+         // If Op1 is not killed convert back to qf, since there
+-        // are uses for this qf op.
+-        if (!SrcOp1.isKill())
++        // are uses for this qf op. If the result was written to the same
++        // register, Op1 is gone and the result is already qf.
++        if (!SrcOp1.isKill() && DestReg != SrcOp1Reg)
+           insertIEEEToQF(&*(++MI->getIterator()), SrcOp1.getReg(), SrcOp1,
+                          true /*sf type reg*/);
+       } else {

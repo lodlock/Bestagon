@@ -5,7 +5,7 @@ on:
   push:
     tags: ["v*"]
     branches: [main]
-    paths: [toolchain.env, build-llvm.sh, .github/workflows/reproduce.yml]
+    paths: [toolchain.env, build-llvm.sh, patches/llvm-hexagon-qfp-restore.patch, .github/workflows/reproduce.yml]
 permissions:
   contents: read
 jobs:
@@ -20,7 +20,7 @@ jobs:
           path: |
             ~/tools/llvm-install
             ~/tools/llvm-release
-          key: tools-${{ hashFiles('toolchain.env', 'build-llvm.sh') }}
+          key: tools-${{ hashFiles('toolchain.env', 'build-llvm.sh', 'patches/llvm-hexagon-qfp-restore.patch') }}
       - if: steps.tools.outputs.cache-hit != 'true'
         run: sudo apt-get update && sudo apt-get install -y ninja-build zstd && sh build-llvm.sh ~/tools
       - run: sh fetch-ggml.sh "$RUNNER_TEMP/ggml"

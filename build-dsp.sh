@@ -59,6 +59,10 @@ LD="$HEX_LLVM/bin/ld.lld"
 SYSINC="$HEX_LLVM_RELEASE/target/picolibc/hexagon-unknown-h2-elf/include"
 RT="$HEX_LLVM_RELEASE/lib/clang/23/lib/hexagon-unknown-linux-musl/libclang_rt.builtins.a"
 for f in "$CC" "$LD" "$SYSINC/string.h" "$RT"; do [ -e "$f" ] || { echo "missing $f" >&2; exit 1; }; done
+. "$HERE/toolchain.env"
+# Without the patch LLVM compiles some weight conversions wrongly, and nothing would show it.
+LLVM_PATCH_SHA256=$(tr -d '\r' < "$HERE/$LLVM_PATCH" | sha256sum | cut -d' ' -f1)
+[ "$(cat "$HEX_LLVM/bestagon-patch.sha256" 2>/dev/null)" = "$LLVM_PATCH_SHA256" ] || { echo "HEX_LLVM was not built with $LLVM_PATCH: run build-llvm.sh again" >&2; exit 1; }
 GGML=${GGML_DIR:-$REPO/third_party/yue2.cpp/ggml}
 [ -f "$GGML/src/ggml-hexagon/htp/main.c" ] || { echo "no ggml-hexagon in $GGML (submodule not checked out, or set GGML_DIR)" >&2; exit 1; }
 PATCHES="${EXTRA_PATCHES-$REPO/third_party/patches/ggml-hexagon-sin.patch} $(sh "$HERE/patches/list.sh" dsp ${TD_TRACE:+td_trace} ${SYNC_ON:+sync} ${DIAG:+diag})"
@@ -91,7 +95,6 @@ python3 -I "$HTP/htp-swiv.py" -i "$OUT/$LIB.unswiv" -o "$OUT/$LIB"
 rm "$OUT/$LIB.unswiv"
 # What went in, for whoever packages the library. interface: the files that host and DSP must have in common (COMPATIBILITY.md).
 h() { cat "$@" | tr -d '\r' | sha256sum | cut -d' ' -f1; }
-. "$HERE/toolchain.env"
 {
     printf '{\n  "library": "%s",\n  "sha256": "%s",\n' "$LIB" "$(sha256sum "$OUT/$LIB" | cut -d' ' -f1)"
     printf '  "options": {"ARCH": "%s", "SYNC_EXP": "%s", "PWR_EXP": "%s", "COPY_EXP": "%s", "DIAG": "%s", "FAULT_INJECT": "%s", "TD_TRACE": "%s"},\n' \
@@ -99,7 +102,7 @@ h() { cat "$@" | tr -d '\r' | sha256sum | cut -d' ' -f1; }
     printf '  "ggml_hexagon_sha256": "%s",\n  "patches": [' "$(cd "$GGML/src/ggml-hexagon" && h $(find . -type f | LC_ALL=C sort))"
     s=; for p in $PATCHES; do printf '%s\n    {"name": "%s", "sha256": "%s"}' "$s" "$(basename "$p")" "$(h "$p")"; s=,; done
     printf '\n  ],\n  "interface_sha256": "%s",\n' "$(cd "$HTP" && h htp-ops.h htp_iface.idl)"
-    printf '  "llvm_commit": "%s",\n  "llvm_release_sha256": "%s",\n  "requires": {"GGML_HEXAGON_DMA64": "0"}\n}\n' "$LLVM_COMMIT" "$LLVM_RELEASE_SHA256"
+    printf '  "llvm_commit": "%s",\n  "llvm_patch_sha256": "%s",\n  "llvm_release_sha256": "%s",\n  "requires": {"GGML_HEXAGON_DMA64": "0"}\n}\n' "$LLVM_COMMIT" "$LLVM_PATCH_SHA256" "$LLVM_RELEASE_SHA256"
 } > "$OUT/manifest.json"
 (cd "$OUT" && sha256sum "$LIB" manifest.json > SHA256SUMS)
 sha256sum "$OUT/$LIB"

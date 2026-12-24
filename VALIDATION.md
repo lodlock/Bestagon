@@ -1,6 +1,35 @@
 # What has been tested
 
-A result counts for one library hash, one phone and one firmware. All phone runs were made on **one OnePlus 15 (SM8850, Hexagon v81)** between 19 and 22 December 2026, inside YuE2-Android and its test programs.
+A result counts for one library hash, one phone and one firmware. All phone runs were made on **one OnePlus 15 (SM8850, Hexagon v81)** between 19 and 23 December 2026.
+
+## v0.1.2
+
+A correction to LLVM changed every library, so the earlier phone results do not count for these hashes.
+
+| Build | SHA-256 | On the phone |
+|---|---|---|
+| `ARCH=v81` | `dc24ce657f77f29bb0623eeb311af58ac137f0d1f6746cdb035911c9f730bb79` | ran, short test |
+| `SYNC_EXP=baseline` | `dfe2854df1bc6a89e16770886fbf13c04fabbde409b6662a5fdcfb2370f3bc41` | **never ran** |
+| `SYNC_EXP=kv` | `ac9ad771c65cb1cddbb739f96f27c5a6a18505ff2695c9f571f582346406961e` | **never ran** |
+| `SYNC_EXP=kv-nar` | `b2946f64ee95db9726fa156df75a16924f1e5d78e0290a66204d45353110ed5d` | **never ran** |
+| `PWR_EXP=1` | `796059656e724889251479821b298ef59fd61f25e824f63ee7758848d14dd1f6` | **never ran** |
+| `COPY_EXP=rows` | `cf11966dada1c0e5c1f23c7f5b52c8de0583005099a98efb87cebbdabfb15a96` | **never ran** |
+| `COPY_EXP=rows SYNC_EXP=kv` | `7651a73a426b9abfc658f0b714980b136f6c8b6f908d101fa7b066bbba94dc53` | **never ran** |
+| `COPY_EXP=rows PWR_EXP=1` | `98e7fe7ff4388eb07831f8182e222cb6048b8b2dff2e11fa86997b632af30376` | **never ran** |
+| `ARCH=v79` | `7aa9d8934da206b54b3fe44a5bfa71e8604fda5213c15edf9305c0cbf2a4f705` | **never ran** |
+
+The inputs are ggml `9b044a1d`, `validation/ggml-hexagon-sin.patch` and the compiler with `patches/llvm-hexagon-qfp-restore.patch`. `builds.txt` also has the hashes of seven diagnostic builds.
+
+**Checked on the phone, `ARCH=v81` only, 23 December, one session:** llama.cpp's `test-backend-ops -o MUL_MAT` on ggml's default route: all pass but **17 of 68 cases of F32 x F16, all with 4 columns, which
+still fail**: the result is mostly not a number. The cause is unknown. It is not the LLVM fault: 15 failed before the correction, the number varies, and `GGML_HEXAGON_MM_SELECT=2` does not help. A 4B model (Q4_0, with Q4_1, Q5_K and Q6_K inside), 512-token prompt: the same 32 tokens as on the CPU in three rounds, and the shared memory came back after each.
+**YuE2 has not run with this library.**
+
+**Checked on the desktop:** every build above by hash, the host stub against a fake driver, the shutdown order, the cache maintenance rules with planted defects, and that no SDK file is read.
+**In QEMU, v81 and v79:** the weight conversions of eleven types, with the compiled functions of the library. All are right; with the libraries of v0.1.1 half of them were wrong, the same types as on the phone. QEMU has no HMX, so the multiplication itself was not run there.
+
+## Up to v0.1.1
+
+These libraries have the LLVM fault: **wrong results on ggml's default route for Q4_1, Q5_1, Q4_K, Q5_K, Q6_K and NVFP4 weights** (`GGML_HEXAGON_MM_SELECT=2` avoids it). The runs below, made inside YuE2-Android and its test programs, did not show it; its detailed comparisons used Q8_0, which is not affected.
 
 | Build | SHA-256 | On the phone |
 |---|---|---|
@@ -14,15 +43,13 @@ A result counts for one library hash, one phone and one firmware. All phone runs
 | `COPY_EXP=rows PWR_EXP=1` | `8c25fba5f84750d3c25b0224534470f77c272b86e11a28edc7ed87ed13208da4` | ran |
 | `ARCH=v79` | `5d84780e2e398460ca17b4f66f2478972e3f8ce86df8f0902c31c56a91ce5670` | **never ran** |
 
-The inputs are ggml `9b044a1d` and `validation/ggml-hexagon-sin.patch`. `builds.txt` also has the hashes of seven diagnostic builds.
-
-**Checked on the phone:** language model, audio model and decoder graphs of YuE2 with HVX and HMX. `merge`, `kv` and `kv-nar` gave the same bits as `baseline`. Songs of 10 seconds, cancelling, a second song in the same process, and a clean shutdown with the power
+**Checked on the phone, 19 to 22 December:** language model, audio model and decoder graphs of YuE2 with HVX and HMX. `merge`, `kv` and `kv-nar` gave the same bits as `baseline`. Songs of 10 seconds, cancelling, a second song in the same process, and a clean shutdown with the power
 votes released. `PWR_EXP` and `COPY_EXP` had short runs only.
 
-**Checked on the desktop:** every build above by hash, the host stub against a fake driver, the shutdown order, the cache maintenance rules with planted defects, and that no SDK file is read.
+## Not tested
 
-**Not tested:**
-- any other phone, chip or firmware; v73 and v75 have not been built
+- v0.1.2: everything not named above, such as YuE2, cancelling, long texts and the other builds
+- any other phone, chip or firmware; v73 and v75 do not compile with this ggml and these patches
 - long runs and a warm phone; energy use
 - ggml operations that YuE2 does not use, and any other ggml version
 - two sessions at once, or another NPU user at the same time, on a phone
