@@ -32,6 +32,7 @@ On GitHub the compiler build takes 1 to 2 hours. It is then cached until `toolch
 
 `.local/offline-kit` (private, ignored by Git, not in a clone) holds `v0.1.2` (as `main`; the tag does not exist yet) and what is needed to build and check it without network: `setup.sh`, `check.sh`, `build-compiler.sh`. Its ready-made compiler and `build-compiler.sh` have the LLVM correction.
 Tested on 23 December with the network cut off, on an Ubuntu 24.04 in WSL: the compiler of `v0.1.1` is refused; all 8 checks of `check.sh` pass, 16 of 16 hashes among them; the compiler built from the kit's source has the same clang, byte for byte, and gives the same 16 hashes. The installation of the kit's Ubuntu packages was not repeated; they did not change.
+One run of `sync-1` there failed with "no overlap". The test, not the library: `test_sync_race.c` needs two threads inside a batch at the same moment, and left that to chance. On an overloaded computer 44 of 669 runs failed, on an idle one 0 of 297. Now the threads wait for each other at 6 of 3000 rounds: 0 of 455 overloaded runs failed, none of 124 on one processor, and a planted data race is still found.
 After a release, refresh `Bestagon.bundle` and `SHA256SUMS`, and the compiler if `toolchain.env` or its patch changed. Never publish the kit: it contains third-party packages with their own terms.
 
 ## Use in YuE2-Android

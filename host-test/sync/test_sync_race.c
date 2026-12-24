@@ -14,6 +14,8 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 #include "htp-ops.h"
 #include "yhx_cache.h"
 #include "yhx_open.h"
@@ -49,6 +51,15 @@ static void *session2_worker(void *arg) {
 static atomic_int g_busy;
 static atomic_uint g_overlaps;
 static atomic_int g_callback; /* thread 1 announces its batches as a dspqueue callback does */
+/* On a busy computer one thread can be done before the other gets a processor. So at MEETINGS of the ROUNDS each waits, inside
+ * a batch, until the other has come as far. Relaxed on purpose: anything stronger would order the threads and hide races from TSan. */
+#define ROUNDS 3000
+#define MEETINGS 6
+static atomic_int g_met[2];
+static void meet(int me, int n) {
+    atomic_store_explicit(&g_met[me], n, memory_order_relaxed);
+    for (const time_t end = time(NULL) + 60; atomic_load_explicit(&g_met[!me], memory_order_relaxed) < n && time(NULL) < end;) usleep(20);
+}
 static void *batch_worker(void *arg) {
     const int weight = arg && atomic_load(&g_callback) ? YHX_SYNC_CALLBACK : 1;
     const uint32_t va = VA0 + 0x1000000u * (1u + (uint32_t) (uintptr_t) arg);
@@ -61,11 +72,12 @@ static void *batch_worker(void *arg) {
     for (int i = 0; i < 3; i++) { t[i].data = va + (uint32_t) i * 0x40000u; t[i].size = i ? 4096u : 128u * 1024u; }
     o.opcode = HTP_OP_SET_ROWS;
     o.src[0] = 1; o.src[1] = 2; o.src[2] = 0; o.dst[0] = 0;
-    for (int i = 0; i < 3000; i++) {
+    for (int i = 0; i < ROUNDS; i++) {
         yhx_sync_session(weight);
         for (int j = 0; j < 3; j++) {
             if (atomic_fetch_add_explicit(&g_busy, 1, memory_order_relaxed)) atomic_fetch_add_explicit(&g_overlaps, 1, memory_order_relaxed);
             yhx_sync_begin(t, 3, &o, 1);
+            if (j == 0 && i % (ROUNDS / MEETINGS) == 0) meet(arg != NULL, i / (ROUNDS / MEETINGS) + 1);
             yhx_sync_end(t, 3, &o, 1);
             atomic_fetch_sub_explicit(&g_busy, 1, memory_order_relaxed);
         }
@@ -110,12 +122,13 @@ int main(void) {
         pthread_t b1, b2;
         atomic_store(&g_callback, cb);
         atomic_store(&g_overlaps, 0);
+        for (int i = 0; i < 2; i++) atomic_store(&g_met[i], 0);
         pthread_create(&b1, NULL, batch_worker, (void *) 0);
         pthread_create(&b2, NULL, batch_worker, (void *) 1);
         pthread_join(b1, NULL);
         pthread_join(b2, NULL);
         printf("two batch threads%s: 18000 batches, %u started while the other thread was in one\n", cb ? ", one a callback" : "", atomic_load(&g_overlaps));
-        if (!atomic_load(&g_overlaps)) { puts("FAIL no overlap"); return 1; }
+        if (atomic_load(&g_overlaps) < MEETINGS) { puts("FAIL no overlap: the threads did not meet"); return 1; }
     }
     printf("TSAN PASS mode %d: %llu batches\n", YHX_SYNC_MODE, (unsigned long long) atomic_load(&g_batches));
     return 0;
