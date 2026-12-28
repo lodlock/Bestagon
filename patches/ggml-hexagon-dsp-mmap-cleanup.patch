@@ -1,0 +1,40 @@
+The DSP side gives back every mapping when a session stops. MIT, like ggml. Apply after ggml-hexagon-shutdown.patch.
+  - htp_iface_stop() unmaps what the host has not unmapped. It frees ctx, so the loop in htp_iface_close() never ran.
+  - An empty slot no longer counts as the mapping of file descriptor -1.
+
+--- a/src/ggml-hexagon/htp/main.c
++++ b/src/ggml-hexagon/htp/main.c
+@@ -247,7 +247,7 @@
+     // See if we already have this mapping
+     for (uint32_t i=0; i<HTP_MAX_MMAPS; i++) {
+         struct htp_mmap *m = &ctx->mmap[i];
+-        if (m->fd == fd) {
++        if (m->size && m->fd == fd) {
+             return AEE_SUCCESS;
+         }
+     }
+@@ -284,7 +284,7 @@
+ 
+     for (uint32_t i=0; i<HTP_MAX_MMAPS; i++) {
+         struct htp_mmap *m = &ctx->mmap[i];
+-        if (fd < 0 || m->fd == fd) {
++        if (m->size && m->fd == fd) {
+             FARF(HIGH, "unmmap : base 0x%llx fd %u size %llu", (unsigned long long) m->base, m->fd, (unsigned long long) m->size);
+             htp_munmap(m->base, m->size, m->flags);
+             m->size   = 0;
+@@ -839,6 +839,15 @@
+     }
+ #endif
+ 
++    // Nothing runs any more. What the host has not unmapped is unmapped here: htp_iface_close() finds no ctx.
++    for (uint32_t i = 0; i < HTP_MAX_MMAPS; i++) {
++        struct htp_mmap *m = &ctx->mmap[i];
++        if (m->size) {
++            htp_munmap(m->base, m->size, m->flags);
++            m->size = 0;
++        }
++    }
++
+     free(ctx);
+     h->ctx = NULL;
+ 

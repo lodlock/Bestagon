@@ -1,8 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Host tests of the DSP teardown and power code.
-#   1. test_stop_sleep.c: the real htp_iface_stop() / htp_main_thread() from the patched ggml, with and without
-#      ggml-hexagon-shutdown.patch (the second must reproduce the stall).
+#   1. test_stop_sleep.c: the real htp_iface_stop() / htp_main_thread() / htp_iface_mmap() / htp_iface_munmap() from the patched ggml.
+#      Without ggml-hexagon-shutdown.patch the stall must appear, without ggml-hexagon-dsp-mmap-cleanup.patch mappings must be left.
 #   2. test_hmx_power_open.c: the real shim/yhx_open.c with a mock HAP_power_set().
 #   3. test_graceful_shutdown.c: order/idempotence model.
 #   GGML_DIR, OUT, CC as in run_host_tests.sh   EXTRA_PATCHES as for ../build-dsp.sh
@@ -19,15 +19,16 @@ cat > "$OUT/inc/HAP_perf.h" <<'H'
 uint64_t HAP_perf_get_qtimer_count(void);
 static inline uint64_t HAP_perf_qtimer_count_to_us(uint64_t c) { return c * 10 / 192; }
 H
-for v in unfixed fixed; do
+for v in unfixed uncleaned fixed; do
+    case $v in unfixed) drop=shutdown; opt= ;; uncleaned) drop=" "; opt= ;; fixed) drop=" "; opt=cleanup ;; esac
     mkdir -p "$OUT/$v/src/ggml-hexagon" && cp -R "$GGML_DIR/src/ggml-hexagon/." "$OUT/$v/src/ggml-hexagon/"
-    set -- ${EXTRA_PATCHES-"$REPO/third_party/patches/ggml-hexagon-sin.patch"} $(sh "$OPEN_DIR/patches/list.sh" dsp | { [ $v = fixed ] && cat || grep -v shutdown; })
+    set -- ${EXTRA_PATCHES-"$REPO/third_party/patches/ggml-hexagon-sin.patch"} $(sh "$OPEN_DIR/patches/list.sh" dsp $opt | grep -v "$drop")
     for p in "$@"; do tr -d '\r' < "$p" | (cd "$OUT/$v" && patch -p1 --forward --batch --quiet); done
     M="$OUT/$v/src/ggml-hexagon/htp/main.c"
     { sed -n '/^static void htp_main_thread(void \* context) {/,/^}/p' "$M"
-      sed -n '/^AEEResult htp_iface_stop(/,/^}/p' "$M"; } > "$OUT/$v/stop_under_test.inc"
+      sed -n '/^AEEResult htp_iface_\(mmap\|munmap\|stop\)(/,/^}/p' "$M"; } > "$OUT/$v/stop_under_test.inc"
     grep -q qurt_thread_join "$OUT/$v/stop_under_test.inc" && grep -q dspqueue_peek "$OUT/$v/stop_under_test.inc"
-    $CC -std=gnu11 -O1 -Wall -Wextra -Werror -pthread -I"$OUT/$v" -I"$OUT/inc" -idirafter "$OPEN_DIR/shim/include" \
+    $CC -std=gnu11 -O1 -Wall -Wextra -Werror -Wno-int-conversion -Wno-type-limits -pthread -I"$OUT/$v" -I"$OUT/inc" -idirafter "$OPEN_DIR/shim/include" \
         "$HERE/test_stop_sleep.c" -o "$OUT/test_stop_$v"
     "$OUT/test_stop_$v" $v
 done

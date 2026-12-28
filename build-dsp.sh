@@ -22,6 +22,7 @@
 #                     Short tests on one phone only (phone/PERF_R43_SESSION.md, Round 45); its energy use was not measured.
 #   COPY_EXP          EXPERIMENTAL, opt-in only: keeps clang from replacing HVX copy loops by calls of the firmware's memcpy, which is slow in VTCM.
 #                       rows  only the files in COPY_FILES (below): the whole gain, two functions change          all  every file
+#   MMAP_CLEANUP      0 = without patches/ggml-hexagon-dsp-mmap-cleanup.patch: gives the libraries of v0.1.2
 #   GGML_DIR          ggml with ggml-hexagon (default: third_party/yue2.cpp/ggml, the pinned submodule). Only read.
 #   EXTRA_PATCHES     the user's own ggml patches, applied first; space-separated (default: third_party/patches/ggml-hexagon-sin.patch,
 #                     YuE2's sine operation; empty = none). The host must be built with the same ones: COMPATIBILITY.md
@@ -54,6 +55,7 @@ case "$SYNC_EXP" in
 esac
 COPY_FLAGS="-mllvm -disable-loop-idiom-memcpy -mllvm -disable-memcpy-idiom"
 COPY_FILES="set-rows-ops.c"
+case "${MMAP_CLEANUP:-1}" in 0) CLEANUP= ;; 1) CLEANUP=1 ;; *) echo "MMAP_CLEANUP must be 0 or 1" >&2; exit 1 ;; esac
 case "${COPY_EXP:-}" in "" | all | rows) ;; *) echo "COPY_EXP must be all or rows" >&2; exit 1 ;; esac
 echo "build-dsp: ARCH=$ARCH cache maintenance $SYNC_EXP${DIAG:+, DIAGNOSTIC}${FAULT_INJECT:+ with FAULT INJECTION}${PWR_EXP:+, EXPERIMENTAL power request}${COPY_EXP:+, EXPERIMENTAL copy loops ($COPY_EXP)}" >&2
 CC="$HEX_LLVM/bin/clang"
@@ -67,7 +69,7 @@ LLVM_PATCH_SHA256=$(tr -d '\r' < "$HERE/$LLVM_PATCH" | sha256sum | cut -d' ' -f1
 [ "$(cat "$HEX_LLVM/bestagon-patch.sha256" 2>/dev/null)" = "$LLVM_PATCH_SHA256" ] || { echo "HEX_LLVM was not built with $LLVM_PATCH: run build-llvm.sh again" >&2; exit 1; }
 GGML=${GGML_DIR:-$REPO/third_party/yue2.cpp/ggml}
 [ -f "$GGML/src/ggml-hexagon/htp/main.c" ] || { echo "no ggml-hexagon in $GGML (submodule not checked out, or set GGML_DIR)" >&2; exit 1; }
-PATCHES="${EXTRA_PATCHES-$REPO/third_party/patches/ggml-hexagon-sin.patch} $(sh "$HERE/patches/list.sh" dsp ${TD_TRACE:+td_trace} ${SYNC_ON:+sync} ${DIAG:+diag}) ${LATE_PATCHES:-}"
+PATCHES="${EXTRA_PATCHES-$REPO/third_party/patches/ggml-hexagon-sin.patch} $(sh "$HERE/patches/list.sh" dsp ${TD_TRACE:+td_trace} ${SYNC_ON:+sync} ${DIAG:+diag} ${CLEANUP:+cleanup}) ${LATE_PATCHES:-}"
 
 rm -rf "$OUT" && mkdir -p "$OUT/obj" "$OUT/ggml"
 cp -R "$GGML/include" "$GGML/src" "$OUT/ggml/"

@@ -1,20 +1,20 @@
 # Known builds: SHA-256 of libggml-htp-<arch>.so, where it ran, options of build-dsp.sh. Checked by verify-builds.sh.
 # Inputs: ggml 9b044a1 and third_party/patches/ggml-hexagon-sin.patch, LLVM with patches/llvm-hexagon-qfp-restore.patch.
-# phone = ran on one SM8850/v81 phone, what exactly is in VALIDATION.md; never = built only;
+# never = built only. MMAP_CLEANUP=0 gives the libraries of v0.1.2, one of which ran on a phone: VALIDATION.md;
 # diag = diagnostic builds, never shipped. A changed hash is a new library that needs its own validation: do not just update this file.
-dc24ce657f77f29bb0623eeb311af58ac137f0d1f6746cdb035911c9f730bb79 phone ARCH=v81
-dfe2854df1bc6a89e16770886fbf13c04fabbde409b6662a5fdcfb2370f3bc41 never SYNC_EXP=baseline
-ac9ad771c65cb1cddbb739f96f27c5a6a18505ff2695c9f571f582346406961e never SYNC_EXP=kv
-b2946f64ee95db9726fa156df75a16924f1e5d78e0290a66204d45353110ed5d never SYNC_EXP=kv-nar
-796059656e724889251479821b298ef59fd61f25e824f63ee7758848d14dd1f6 never PWR_EXP=1
-cf11966dada1c0e5c1f23c7f5b52c8de0583005099a98efb87cebbdabfb15a96 never COPY_EXP=rows
-7651a73a426b9abfc658f0b714980b136f6c8b6f908d101fa7b066bbba94dc53 never COPY_EXP=rows SYNC_EXP=kv
-98e7fe7ff4388eb07831f8182e222cb6048b8b2dff2e11fa86997b632af30376 never COPY_EXP=rows PWR_EXP=1
-7aa9d8934da206b54b3fe44a5bfa71e8604fda5213c15edf9305c0cbf2a4f705 never ARCH=v79
-16208f874feb5a7ad59d5fe265a03fe9eb0b617ef65cffcc872d590b2de8fe29 diag TD_TRACE=1
-afd8613faf69c0e9db881fc64803b2d3d7f5ec42a99d5662a4bb7e1f72fda31f diag DIAG=1
-4195ddbf31793bb29ea0be74fdca8b7e65ce8f02025797c55788422018ffe6c1 diag SYNC_EXP=kv DIAG=1
-93765402500e515267ed64c0d727e273876b80b237cefbbdde546ee935ac7339 diag SYNC_EXP=kv-nar DIAG=1
-9263487772b052dddd5833be8e5de48a718bc2e1bb6022a5b50e291d4e174211 diag FAULT_INJECT=1
-1482a8e1e1674050be3736b87d8459f06f0ef1e8a929a126b6fde809eabc7f92 diag SYNC_EXP=kv FAULT_INJECT=1
-ec718a8eac1088dcda59690e48e82b2e009387a1b232c8de5bf15d6d5ffc9ea1 diag SYNC_EXP=kv-nar FAULT_INJECT=1
+19f8a3e56934573645ffde4b21ef025fd061e5b8f2c283862f3fed743207c02f never ARCH=v81
+74ed3eb88939d4d66c7c8789e61219d2494512605dda97f283b21536382e1a86 never SYNC_EXP=baseline
+b23a1a9c55ce60bb3677a364b78928b75d66f3685e0dcc295215f76f4f14f39e never SYNC_EXP=kv
+5b581773c8f22be4584204d46de3b5d3485344faf24b7f220e8120a1a8b9ccb8 never SYNC_EXP=kv-nar
+1983f9b45420f72d9f15058227cf04450fde66d195f04481d54278eb14192677 never PWR_EXP=1
+c1b0af9eb1eddd18ef84ea08df9893956a7189c161cbac48857ee5e81cf7a09c never COPY_EXP=rows
+ee41d30577005da8726ec4cfd1045dd70172be58cd90f25a85ceb5221b5d2600 never COPY_EXP=rows SYNC_EXP=kv
+7c1a5477593fe7b8e97e3374321eed5b3da1cb407a9019c8d1bc161da463dc8a never COPY_EXP=rows PWR_EXP=1
+e7a979eb020131e745a0cd0f4222b0d6183a0002bbc308819d6dbbcead49048c never ARCH=v79
+e3127ee456e7e86f142df67b251c27362a19b8faa5a782437cbaa45b94f84233 diag TD_TRACE=1
+c92469051866af8d9d01a337df3adbb6a7bb626f332690c2adec993092fd5084 diag DIAG=1
+b6b7f1aca4a65db31e49d6b212ded2c8f1c73cb3deac522e6dde0571f43128db diag SYNC_EXP=kv DIAG=1
+c4db9eead0ecb2aade890145b784fbd052ea972b7c7b255b1550adecad815dc3 diag SYNC_EXP=kv-nar DIAG=1
+5c25da8020e50389d0de23a89fd5bf43c8115d2c2cb9187c27999b6014ccab39 diag FAULT_INJECT=1
+61d8bcbb5bbdffa43b56cab4bb025b2c824622730b06dea7ab76a75a8bd05397 diag SYNC_EXP=kv FAULT_INJECT=1
+4311e92027429192be06969527f96439579b7c74cd5865516528996bc0492532 diag SYNC_EXP=kv-nar FAULT_INJECT=1

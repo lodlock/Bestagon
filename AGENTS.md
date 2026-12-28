@@ -39,6 +39,7 @@ OUT="$T/verify" sh verify-builds.sh                        # 16 of 16 hashes
 OUT="$T/isolation" sh host-test/run_isolation_test.sh      # no SDK file is used
 OUT="$T/host" sh host-test/run_host_tests.sh
 OUT="$T/stop" sh host-test/run_stop_test.sh
+OUT="$T/lifecycle" sh host-test/run_lifecycle_test.sh
 PART=model OUT="$T/sync" sh host-test/run_sync_test.sh
 OUT="$T/coh2" sh probe/coh2/test_desktop.sh
 ```

@@ -95,9 +95,26 @@ In `bigmoe/`; use and limits are in the README. The library has run on one phone
 - `build-dsp.sh` gets three optional inputs (`LATE_PATCHES`, `LIB_PREFIX`, `RUNTIME`). With them unset nothing changes: 16 of 16 hashes, isolation, host, stop, sync model and `coh2` pass.
 - To repeat on a phone with the new pair: loading, the F32 x F16 multiplications, the same text on CPU and NPU, speed.
 
+### Later phone results (27 December, reported, one SM8850 phone)
+
+- Library `16c292305a15…` with server `c041edf3baa3…`: a Qwen3.5 4B Q4_0 passes the engine's check (94%, KL mean 0.011). **Not repeatable:** ten readings of one 2,882-token prompt gave two texts; six equal the CPU's. Cause unknown.
+- `test-backend-ops`, all operations, without the transform: 20,618 passed, 41 failed. SOFTPLUS fails steadily (`log(1+exp(x))` loses small values); GATED_DELTA_NET is sometimes over its limit, with new random input each run.
+- The Gemma model stays at 71% with `MM_SELECT=2 OPLOWER=0` and `MM_SELECT=1 OPLOWER=0`. Closed.
+
 ## Experiments on local branches
 
 Work on checkpoints, session reset, DSP cleanup and detaching buffers is on local `exp/` branches, not merged. The notes and the review are private, in `.local/handoff` and `.local/review014`.
+
+### Corrected version, merged into `main` on 27 December (PC only, no phone test)
+
+The faults the review found, one commit per subject, each with a test in `host-test/run_lifecycle_test.sh` or `run_stop_test.sh` that fails when the correction is taken out. No phone test.
+
+- **Waits before reads** (`ggml-hexagon-host-read-wait.patch`): reading a tensor or clearing a buffer right after an asynchronous graph could give old data. Weights are read without waiting. The DSP library does not change.
+- **Ending and restarting the session** (`ggml-hexagon-host-lifecycle.patch`): shutdown and reset refuse while a backend, buffer or event exists; before, those pointed to freed memory. Devices stay valid after a shutdown, creating something then gives NULL, and one lock covers creating, shutdown, reset and restart.
+  - **Changed for users:** a shutdown that left something alive used to go through and now returns `AEE_EITEMBUSY`. By reading YuE2's code (`hexagon-open`): it shuts down only when no job runs, a job frees its objects on the normal path, and on any error code its service ends the process, as before. Not run.
+- **Mappings on the DSP side** (`ggml-hexagon-dsp-mmap-cleanup.patch`): stopping a session left mapped what the host had not unmapped. **All 16 hashes are new and none has run on a phone**; v81 default `19f8a3e56934573645ffde4b21ef025fd061e5b8f2c283862f3fed743207c02f`. `MMAP_CLEANUP=0` still gives `dc24ce65…`, the library that ran. The BigMoeOnEdge build uses `MMAP_CLEANUP=0`, so its library stays the same and keeps this leak.
+- **Detaching and reattaching a buffer** (`ggml-hexagon-host-detach.patch`, the last commit, can be left out): a handle works once, a failed session start loses nothing, weights are refused, and the memory's address stays the same. Whether a phone's driver accepts mapping the same memory in a new session is unknown.
+- Checked in WSL on 27 December, with all four parts: 16 of 16 hashes, isolation, host, stop, lifecycle, sync model, `coh2`, and the host file compiles for Android. Not run on GitHub.
 
 ## Not done
 

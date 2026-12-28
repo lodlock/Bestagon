@@ -48,7 +48,8 @@ apply "$B/patches/bigmoe-linked-backends-only.patch" "$W/engine"
 
 step "DSP library"
 sh "$B/build-runtime.sh" "$W/runtime.a"
-SYNC_EXP=baseline ARCH=v81 GGML_DIR=$W/ggml-clean EXTRA_PATCHES= LATE_PATCHES=$B/patches/ggml-hexagon-open-peek.patch \
+# MMAP_CLEANUP=0: this is the library that has run on a phone
+SYNC_EXP=baseline MMAP_CLEANUP=0 ARCH=v81 GGML_DIR=$W/ggml-clean EXTRA_PATCHES= LATE_PATCHES=$B/patches/ggml-hexagon-open-peek.patch \
     LIB_PREFIX=$P RUNTIME=$W/runtime.a OUT=$W/dsp sh "$HERE/build-dsp.sh"
 cp "$W/dsp/${P}v81.so" "$OUT/"
 

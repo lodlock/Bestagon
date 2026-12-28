@@ -7,7 +7,7 @@ HERE=$(cd "$(dirname "$0")" && pwd); export HERE
 OUT=${OUT:-$HERE/build-dsp/verify}; export OUT
 rm -rf "$OUT"; mkdir -p "$OUT"
 # the options come from builds.txt only
-unset ARCH SYNC_EXP SYNC_STATS DIAG FAULT_INJECT PWR_EXP COPY_EXP TD_TRACE LATE_PATCHES LIB_PREFIX RUNTIME
+unset ARCH SYNC_EXP SYNC_STATS DIAG FAULT_INJECT PWR_EXP COPY_EXP TD_TRACE MMAP_CLEANUP LATE_PATCHES LIB_PREFIX RUNTIME
 tr -d '\r' < "$HERE/builds.txt" | grep -v '^#' | grep . > "$OUT/list"
 xargs -P "${JOBS:-8}" -L 1 sh -c 'want=$1; ran=$2; shift 2; d="$OUT/$(echo "$*" | tr " =" "__")"
     env "$@" OUT="$d" sh "$HERE/build-dsp.sh" > "$d.log" 2>&1 || true
