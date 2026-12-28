@@ -68,7 +68,7 @@ Unlike upstream, the extra transform (FWHT) for Q6_K, Q8_0 and F8_E4M3 weights i
 
 ## Tests
 
-With the variables above, on the desktop: `host-test/run_isolation_test.sh` (no SDK file is used), `run_host_tests.sh`, `run_stop_test.sh`, `PART=model host-test/run_sync_test.sh` and `probe/coh2/test_desktop.sh`.
+With the variables above, on the desktop: `host-test/run_isolation_test.sh` (no SDK file is used), `run_host_tests.sh`, `run_stop_test.sh`, `run_lifecycle_test.sh` (the host backend on a fake NPU driver), `PART=model host-test/run_sync_test.sh` and `probe/coh2/test_desktop.sh`.
 The other parts of `run_sync_test.sh` need [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) in `YUE2_DIR`. `probe/` has programs that check a phone's DSP interfaces; run them first on a new phone.
 
 ## Licence and origin

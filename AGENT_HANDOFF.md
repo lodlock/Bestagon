@@ -99,6 +99,12 @@ In `bigmoe/`; use and limits are in the README. The library has run on one phone
 
 Work on checkpoints, session reset, DSP cleanup and detaching buffers is on local `exp/` branches, not merged. The notes and the review are private, in `.local/handoff` and `.local/review014`.
 
+### Corrected version: local branch `fix/checkpoint-lifecycle` (27 December, PC only, not merged)
+
+The faults the review found, one commit per subject, each with a test in `host-test/run_lifecycle_test.sh` or `run_stop_test.sh` that fails when the correction is taken out. No phone test.
+
+- **Waits before reads** (`ggml-hexagon-host-read-wait.patch`): reading a tensor or clearing a buffer right after an asynchronous graph could give old data. Weights are read without waiting. The DSP library does not change.
+
 ## Not done
 
 - **No phone test of YuE2 built from the pinned submodule, or of the changed shutdown.** That happens in YuE2.

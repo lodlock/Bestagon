@@ -24,6 +24,7 @@ Applies when the DSP library comes from `build-dsp.sh`. The SDK-built library ha
 | Memory clock mode, protected bus corners | not requested |
 | HMX | on, after its own power vote. If the vote fails it says so and uses HVX |
 | Profiling | operation times work; PMU counters and ETM do not |
+| Reading a tensor, clearing a buffer | waits until the DSP has finished, as writing does. So this counts as using the session, which belongs to one thread at a time. Weights are the exception: any thread may read them |
 | End of the session | `ggml_backend_hexagon_shutdown()`. Afterwards the backend cannot be started again in that process |
 
 ## The matrix route is ggml's choice

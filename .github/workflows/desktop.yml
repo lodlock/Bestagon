@@ -15,6 +15,7 @@ jobs:
         include:
           - {test: host, run: sh host-test/run_host_tests.sh}
           - {test: stop, run: sh host-test/run_stop_test.sh}
+          - {test: lifecycle, run: sh host-test/run_lifecycle_test.sh}
           - {test: sync-1, run: PART=model VARIANTS=1 sh host-test/run_sync_test.sh}
           - {test: sync-2, run: PART=model VARIANTS=2 sh host-test/run_sync_test.sh}
           - {test: sync-2n, run: PART=model VARIANTS=2n sh host-test/run_sync_test.sh}

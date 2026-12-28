@@ -2,4 +2,5 @@
 # yue2-runtime/src/main/cpp/CMakeLists.txt (base only). base = always; any other word = only when asked for.
 base      ggml-hexagon-host-open.patch
 base      ggml-hexagon-shutdown.patch
+base      ggml-hexagon-host-read-wait.patch
 diag      ggml-hexagon-diag-host.patch
