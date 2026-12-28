@@ -1,0 +1,254 @@
+Makes ending and restarting the DSP session safe. MIT, like ggml. Apply after ggml-hexagon-host-read-wait.patch.
+  - shutdown refuses (AEE_EITEMBUSY, nothing changed) while a backend, buffer or event exists. Before, those pointed to freed memory.
+  - Devices and buffer types outlive a shutdown. Afterwards creating a backend, buffer or event returns NULL instead of crashing.
+  - One lock covers creating, shutdown, reset and restart, so none of them can meet a half-ended session.
+  - New through ggml_backend_reg_get_proc_address(): ggml_backend_hexagon_reset_session(dev) and ggml_backend_hexagon_reinit().
+
+--- a/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -296,6 +296,13 @@
+     ggml_tensor                 fence_tensors[GGML_HEXAGON_MAX_SESSIONS] = {};
+ };
+ 
++// One lock for starting, stopping and restarting sessions and for creating what uses them. Recursive: a start can come from inside.
++static std::recursive_mutex g_hex_reg_mutex;
++static bool                 g_hex_reg_initialized = false;
++static bool                 g_hex_shutting_down   = false; // also: shut down; nothing new can be created
++static int                  g_hex_shutdown_err    = 0;
++static std::atomic<size_t>  g_hex_users{0};                // backends, buffers and events that point to a session
++
+ struct ggml_hexagon_event {
+     ggml_hexagon_session * sess         = nullptr;
+     ggml_hexagon_session * fence_sess   = nullptr;
+@@ -665,6 +672,7 @@
+     sbuf->sess->buffers.erase(sbuf);
+     sbuf->sess->unclone_buffer(sbuf);
+     delete sbuf;
++    g_hex_users.fetch_sub(1);
+ }
+ 
+ static void * ggml_backend_hexagon_buffer_get_base(ggml_backend_buffer_t buffer) {
+@@ -965,6 +973,11 @@
+ static ggml_backend_buffer_t ggml_backend_hexagon_buffer_type_alloc_buffer(
+             ggml_backend_buffer_type_t buffer_type, size_t size) {
+     auto dev_ctx = static_cast<ggml_backend_hexagon_buffer_type_context *>(buffer_type->context)->dev_ctx;
++    std::lock_guard<std::recursive_mutex> lock(g_hex_reg_mutex);
++    if (g_hex_shutting_down) {
++        GGML_LOG_ERROR("ggml-hex: %s no buffer after shutdown\n", dev_ctx->c_name());
++        return nullptr;
++    }
+     auto sess    = dev_ctx->session();
+     if (size > sess->max_vmem) {
+         GGML_LOG_ERROR("ggml-hex: %s buffer size %zu exceeds max_vmem %zu\n",
+@@ -973,7 +986,9 @@
+     }
+     try {
+         ggml_hexagon_shared_buffer * sbuf = new ggml_hexagon_shared_buffer(sess, size, false);
+-        return ggml_backend_buffer_init(buffer_type, ggml_backend_hexagon_buffer_interface, sbuf, size);
++        ggml_backend_buffer_t buffer = ggml_backend_buffer_init(buffer_type, ggml_backend_hexagon_buffer_interface, sbuf, size);
++        g_hex_users.fetch_add(1);
++        return buffer;
+     } catch (const std::exception & exc) {
+         GGML_LOG_ERROR("ggml-hex: %s failed to allocate device buffer context: %s\n", dev_ctx->c_name(), exc.what());
+         return nullptr;
+@@ -983,6 +998,11 @@
+ static ggml_backend_buffer_t ggml_backend_hexagon_host_buffer_type_alloc_buffer(
+             ggml_backend_buffer_type_t buffer_type, size_t size) {
+     auto dev_ctx = static_cast<ggml_backend_hexagon_buffer_type_context *>(buffer_type->context)->dev_ctx;
++    std::lock_guard<std::recursive_mutex> lock(g_hex_reg_mutex);
++    if (g_hex_shutting_down) {
++        GGML_LOG_ERROR("ggml-hex: %s no buffer after shutdown\n", dev_ctx->c_name());
++        return nullptr;
++    }
+     auto sess    = dev_ctx->session();
+     if (size > sess->max_vmem) {
+         GGML_LOG_ERROR("ggml-hex: %s host buffer size %zu exceeds max_vmem %zu\n",
+@@ -991,7 +1011,9 @@
+     }
+     try {
+         ggml_hexagon_shared_buffer * sbuf = new ggml_hexagon_shared_buffer(sess, size, false);
+-        return ggml_backend_buffer_init(buffer_type, ggml_backend_hexagon_host_buffer_interface, sbuf, size);
++        ggml_backend_buffer_t buffer = ggml_backend_buffer_init(buffer_type, ggml_backend_hexagon_host_buffer_interface, sbuf, size);
++        g_hex_users.fetch_add(1);
++        return buffer;
+     } catch (const std::exception & exc) {
+         GGML_LOG_ERROR("ggml-hex: %s failed to allocate host buffer context: %s\n", dev_ctx->c_name(), exc.what());
+         return nullptr;
+@@ -2511,11 +2533,6 @@
+     }
+ }
+ 
+-static std::mutex g_hex_reg_mutex;
+-static bool       g_hex_reg_initialized = false;
+-static bool       g_hex_shutting_down   = false;
+-static int        g_hex_shutdown_err    = 0;
+-
+ void ggml_hexagon_session::release() noexcept(true) {
+     GGML_LOG_INFO("ggml-hex: releasing session: %s\n", this->name.c_str());
+ 
+@@ -2630,6 +2647,7 @@
+     // we just need to delete the backend here
+     // the sessions are allocated & freed as part of the registry
+     delete backend;
++    g_hex_users.fetch_sub(1);
+ }
+ 
+ static inline bool ggml_hexagon_op_is_compute(const struct ggml_tensor * node) {
+@@ -3031,6 +3049,10 @@
+ }
+ 
+ static ggml_backend_event_t ggml_backend_hexagon_device_event_new(ggml_backend_dev_t dev) {
++    std::lock_guard<std::recursive_mutex> lock(g_hex_reg_mutex);
++    if (g_hex_shutting_down) {
++        return nullptr;
++    }
+     auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(dev->context);
+     auto sess    = dev_ctx->session();
+ 
+@@ -3042,6 +3064,7 @@
+ 
+     HEX_VERBOSE("ggml-hex: %s event-new : event %p fence %p\n", ggml_backend_dev_name(dev), (void *)hex_event, (void *)hex_event->fence_slot);
+ 
++    g_hex_users.fetch_add(1);
+     return new ggml_backend_event {
+         /* .device  = */ dev,
+         /* .context = */ hex_event,
+@@ -3082,6 +3105,7 @@
+     hex_event->fence_sess->free_fence((void *) hex_event->fence_slot, 1);
+     delete hex_event;
+     delete event;
++    g_hex_users.fetch_sub(1);
+ }
+ 
+ static void ggml_backend_hexagon_device_event_synchronize(ggml_backend_dev_t dev, ggml_backend_event_t event) {
+@@ -3207,9 +3231,14 @@
+ // device interface
+ 
+ static ggml_backend_t ggml_backend_hexagon_device_init(ggml_backend_dev_t dev, const char * params) {
++    std::lock_guard<std::recursive_mutex> lock(g_hex_reg_mutex);
++    if (g_hex_shutting_down) {
++        return nullptr;
++    }
+     auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(dev->context);
+     auto sess    = dev_ctx->session();
+ 
++    g_hex_users.fetch_add(1);
+     return new ggml_backend{
+         /* .guid      = */ ggml_backend_hexagon_guid(),
+         /* .interface = */ hexagon_backend_i,
+@@ -3277,6 +3306,10 @@
+ // Never check buffer usage, buffer properties, or repacking state (is_tiled) here.
+ // Support must depend only on static tensor properties (shape, type, strides).
+ static bool ggml_backend_hexagon_device_supports_op(ggml_backend_dev_t dev, const struct ggml_tensor * op) {
++    std::lock_guard<std::recursive_mutex> lock(g_hex_reg_mutex);
++    if (g_hex_shutting_down) {
++        return false;
++    }
+     auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(dev->context);
+     auto sess    = dev_ctx->session();
+ 
+@@ -3530,6 +3563,8 @@
+ }
+ 
+ static int ggml_backend_hexagon_shutdown(void);
++static int ggml_backend_hexagon_reset_session(ggml_backend_dev_t dev);
++static int ggml_backend_hexagon_reinit(void);
+ 
+ static void * ggml_backend_hexagon_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+     GGML_UNUSED(reg);
+@@ -3547,6 +3582,12 @@
+     }
+     if (strcmp(name, "ggml_backend_hexagon_shutdown") == 0) {
+         return (void *) ggml_backend_hexagon_shutdown;
++    }
++    if (strcmp(name, "ggml_backend_hexagon_reset_session") == 0) {
++        return (void *) ggml_backend_hexagon_reset_session;
++    }
++    if (strcmp(name, "ggml_backend_hexagon_reinit") == 0) {
++        return (void *) ggml_backend_hexagon_reinit;
+     }
+     return NULL;
+ }
+@@ -4044,20 +4085,77 @@
+                                              /* .iface       = */ ggml_backend_hexagon_reg_i,
+                                              /* .context     = */ NULL };
+ 
++// Nothing may point to a session that is ended. The caller frees its backends, buffers and events first.
++static bool ggml_hexagon_in_use(const char * what) {
++    const size_t n = g_hex_users.load();
++    if (n > 0) {
++        GGML_LOG_ERROR("ggml-hex: %s refused: %zu backends, buffers or events still exist\n", what, n);
++    }
++    return n > 0;
++}
++
++// The registry and its devices stay, so that device pointers and buffer types a caller kept remain valid.
++// Returns AEE_EITEMBUSY, and changes nothing, while anything still uses a session.
+ static int ggml_backend_hexagon_shutdown(void) {
+-    std::lock_guard<std::mutex> lock(g_hex_reg_mutex);
+-    if (!g_hex_reg_initialized || g_hex_reg.context == NULL) {
++    std::lock_guard<std::recursive_mutex> lock(g_hex_reg_mutex);
++    if (!g_hex_reg_initialized || g_hex_shutting_down) {
+         return g_hex_shutdown_err;
+     }
++    if (ggml_hexagon_in_use("shutdown")) {
++        return AEE_EITEMBUSY;
++    }
+     g_hex_shutting_down = true;
+-    delete static_cast<ggml_hexagon_registry *>(g_hex_reg.context);
+-    g_hex_reg.context = NULL;
++    auto hreg = static_cast<ggml_hexagon_registry *>(g_hex_reg.context);
++    for (size_t i = 0; i < opt_ndev; i++) {
++        static_cast<ggml_backend_hexagon_device_context *>(hreg->devices[i].context)->sess.reset();
++    }
+     return g_hex_shutdown_err;
++}
++
++// Ends the session of one device; the next use starts a new one. Refused while anything uses any session, because sessions can wait for each other.
++static int ggml_backend_hexagon_reset_session(ggml_backend_dev_t dev) {
++    std::lock_guard<std::recursive_mutex> lock(g_hex_reg_mutex);
++    if (!dev || dev->reg != &g_hex_reg) {
++        return AEE_EBADPARM;
++    }
++    if (!g_hex_reg_initialized || g_hex_shutting_down) {
++        return AEE_EBADSTATE;
++    }
++    if (ggml_hexagon_in_use("reset")) {
++        return AEE_EITEMBUSY;
++    }
++    auto & sess = static_cast<ggml_backend_hexagon_device_context *>(dev->context)->sess;
++    auto hreg = static_cast<ggml_hexagon_registry *>(g_hex_reg.context);
++    for (size_t i = 0; i < opt_ndev; i++) {
++        auto & other = static_cast<ggml_backend_hexagon_device_context *>(hreg->devices[i].context)->sess;
++        if (other) {
++            other->virt_peers.erase(sess.get());
++            other->phys_peers.erase(sess.get());
++        }
++    }
++    g_hex_shutdown_err  = 0;
++    g_hex_shutting_down = true; // report errors instead of aborting
++    sess.reset();
++    g_hex_shutting_down = false;
++    const int err = g_hex_shutdown_err;
++    g_hex_shutdown_err  = 0;
++    return err;
++}
++
++// Allows new sessions again after a shutdown.
++static int ggml_backend_hexagon_reinit(void) {
++    std::lock_guard<std::recursive_mutex> lock(g_hex_reg_mutex);
++    if (!g_hex_reg_initialized) {
++        return AEE_EBADSTATE;
++    }
++    g_hex_shutting_down = false;
++    g_hex_shutdown_err  = 0;
++    return AEE_SUCCESS;
+ }
+ 
+ ggml_backend_reg_t ggml_backend_hexagon_reg(void) {
+     {
+-        std::lock_guard<std::mutex> lock(g_hex_reg_mutex);
++        std::lock_guard<std::recursive_mutex> lock(g_hex_reg_mutex);
+         if (g_hex_shutting_down) {
+             return NULL;
+         }

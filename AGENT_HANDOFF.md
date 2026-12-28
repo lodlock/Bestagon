@@ -104,6 +104,8 @@ Work on checkpoints, session reset, DSP cleanup and detaching buffers is on loca
 The faults the review found, one commit per subject, each with a test in `host-test/run_lifecycle_test.sh` or `run_stop_test.sh` that fails when the correction is taken out. No phone test.
 
 - **Waits before reads** (`ggml-hexagon-host-read-wait.patch`): reading a tensor or clearing a buffer right after an asynchronous graph could give old data. Weights are read without waiting. The DSP library does not change.
+- **Ending and restarting the session** (`ggml-hexagon-host-lifecycle.patch`): shutdown and reset refuse while a backend, buffer or event exists; before, those pointed to freed memory. Devices stay valid after a shutdown, creating something then gives NULL, and one lock covers creating, shutdown, reset and restart.
+  - **Changed for users:** a shutdown that left something alive used to go through and now returns `AEE_EITEMBUSY`. By reading YuE2's code (`hexagon-open`): it shuts down only when no job runs, a job frees its objects on the normal path, and on any error code its service ends the process, as before. Not run.
 
 ## Not done
 

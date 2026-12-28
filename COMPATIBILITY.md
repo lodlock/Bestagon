@@ -25,7 +25,8 @@ Applies when the DSP library comes from `build-dsp.sh`. The SDK-built library ha
 | HMX | on, after its own power vote. If the vote fails it says so and uses HVX |
 | Profiling | operation times work; PMU counters and ETM do not |
 | Reading a tensor, clearing a buffer | waits until the DSP has finished, as writing does. So this counts as using the session, which belongs to one thread at a time. Weights are the exception: any thread may read them |
-| End of the session | `ggml_backend_hexagon_shutdown()`. Afterwards the backend cannot be started again in that process |
+| End of the session | `ggml_backend_hexagon_shutdown()`. Free every backend, scheduler, buffer and event first: while one exists it returns `AEE_EITEMBUSY` and changes nothing. Afterwards creating one gives NULL, until `ggml_backend_hexagon_reinit()` |
+| New session without ending the process | `ggml_backend_hexagon_reset_session(dev)`, under the same condition; the next use starts the new session. This and `reinit` come from `ggml_backend_reg_get_proc_address()`. **Not run on a phone** |
 
 ## The matrix route is ggml's choice
 

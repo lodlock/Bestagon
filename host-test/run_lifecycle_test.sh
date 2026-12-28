@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # The real host backend, with the patches of patches/host.list, on a fake NPU driver (lifecycle/fake_npu.c, which computes nothing):
-# waiting before reads. Then each correction is taken out, and its test must fail.
+# waiting before reads, ending and restarting the session. Then each correction is taken out, and its test must fail.
 #   GGML_DIR, OUT, CC, CXX, EXTRA_PATCHES as in run_stop_test.sh   needs gcc with its address and thread checkers
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); OPEN_DIR=$(cd "$HERE/.." && pwd); REPO=$(cd "$OPEN_DIR/../.." && pwd)
@@ -23,9 +23,14 @@ mutant() { # name, sed script
     sed "$2" "$HEX/ggml-hexagon.cpp" > "$HEX/$1.cpp"
     ! cmp -s "$HEX/$1.cpp" "$HEX/ggml-hexagon.cpp" || { echo "$1: nothing changed" >&2; exit 1; }
 }
+within() { echo "/^static [a-z_0-9]* *$1(.*{\$/,/^}/"; } # one function
 mutant no_wait       '/^    ggml_hexagon_wait_unless_weights(buffer);/d'
 mutant wait_always   's/if (ggml_backend_buffer_get_usage(buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {/if (true) {/'
 MUTANTS="no_wait wait_always"
+mutant no_count      's/^    return n > 0;/    return false;/'
+mutant no_end        's/^    if (g_hex_shutting_down) {/    if (false) {/'
+mutant no_lock       "$(within ggml_backend_hexagon_shutdown) s/^    std::lock_guard.*//"
+MUTANTS="$MUTANTS no_count no_end no_lock"
 
 # every source with each checker, all at once
 SRCS="$G/ggml.c $G/ggml.cpp $G/ggml-alloc.c $G/ggml-backend.cpp $G/ggml-backend-meta.cpp $G/ggml-quants.c $G/ggml-threading.cpp $G/gguf.cpp
@@ -52,5 +57,8 @@ noticed() { # checker, mutant, case: must fail, and not only by running out of t
     if [ $rc != 0 ] && [ -n "$why" ]; then echo "ok   $2 is noticed by $3: $why"; else echo "FAIL $2 is not noticed by $3 (exit $rc)"; bad=1; fi; }
 for c in waits_device waits_host weights_thread; do good address $c; done; good thread weights_thread
 noticed address no_wait waits_device; noticed address no_wait waits_host; noticed thread wait_always weights_thread
+for c in busy_buffer busy_backend busy_event after_shutdown cycles stop_error race_create race_restart; do good address $c; done; good thread race_create; good thread race_restart
+for c in busy_buffer busy_backend busy_event; do noticed address no_count $c; done
+noticed address no_end after_shutdown; noticed address no_lock race_restart; noticed thread no_lock race_create
 [ $bad = 0 ] || exit 1
 echo "ALL LIFECYCLE TESTS PASSED"
