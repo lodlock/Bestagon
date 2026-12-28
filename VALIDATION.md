@@ -2,6 +2,26 @@
 
 A result counts for one library hash, one phone and one firmware. All phone runs were made on **one OnePlus 15 (SM8850, Hexagon v81)** between 19 and 23 December 2026.
 
+## After v0.1.2, not released
+
+`patches/ggml-hexagon-dsp-mmap-cleanup.patch` changes every library: **none of these hashes has run on a phone**, and the results below do not count for them. `MMAP_CLEANUP=0` builds the libraries of v0.1.2.
+
+| Build | SHA-256 | On the phone |
+|---|---|---|
+| `ARCH=v81` | `19f8a3e56934573645ffde4b21ef025fd061e5b8f2c283862f3fed743207c02f` | **never ran** |
+| `SYNC_EXP=baseline` | `74ed3eb88939d4d66c7c8789e61219d2494512605dda97f283b21536382e1a86` | **never ran** |
+| `SYNC_EXP=kv` | `b23a1a9c55ce60bb3677a364b78928b75d66f3685e0dcc295215f76f4f14f39e` | **never ran** |
+| `SYNC_EXP=kv-nar` | `5b581773c8f22be4584204d46de3b5d3485344faf24b7f220e8120a1a8b9ccb8` | **never ran** |
+| `PWR_EXP=1` | `1983f9b45420f72d9f15058227cf04450fde66d195f04481d54278eb14192677` | **never ran** |
+| `COPY_EXP=rows` | `c1b0af9eb1eddd18ef84ea08df9893956a7189c161cbac48857ee5e81cf7a09c` | **never ran** |
+| `COPY_EXP=rows SYNC_EXP=kv` | `ee41d30577005da8726ec4cfd1045dd70172be58cd90f25a85ceb5221b5d2600` | **never ran** |
+| `COPY_EXP=rows PWR_EXP=1` | `7c1a5477593fe7b8e97e3374321eed5b3da1cb407a9019c8d1bc161da463dc8a` | **never ran** |
+| `ARCH=v79` | `e7a979eb020131e745a0cd0f4222b0d6183a0002bbc308819d6dbbcead49048c` | **never ran** |
+
+`builds.txt` also has the hashes of seven diagnostic builds.
+
+**Checked on the desktop:** the real `htp_iface_stop()`, `htp_iface_mmap()` and `htp_iface_munmap()` with counted mappings: with the patch none is left after a stop, without it one is.
+
 ## v0.1.2
 
 A correction to LLVM changed every library, so the earlier phone results do not count for these hashes.

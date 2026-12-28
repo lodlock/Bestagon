@@ -106,6 +106,7 @@ The faults the review found, one commit per subject, each with a test in `host-t
 - **Waits before reads** (`ggml-hexagon-host-read-wait.patch`): reading a tensor or clearing a buffer right after an asynchronous graph could give old data. Weights are read without waiting. The DSP library does not change.
 - **Ending and restarting the session** (`ggml-hexagon-host-lifecycle.patch`): shutdown and reset refuse while a backend, buffer or event exists; before, those pointed to freed memory. Devices stay valid after a shutdown, creating something then gives NULL, and one lock covers creating, shutdown, reset and restart.
   - **Changed for users:** a shutdown that left something alive used to go through and now returns `AEE_EITEMBUSY`. By reading YuE2's code (`hexagon-open`): it shuts down only when no job runs, a job frees its objects on the normal path, and on any error code its service ends the process, as before. Not run.
+- **Mappings on the DSP side** (`ggml-hexagon-dsp-mmap-cleanup.patch`): stopping a session left mapped what the host had not unmapped. **All 16 hashes are new and none has run on a phone**; v81 default `19f8a3e56934573645ffde4b21ef025fd061e5b8f2c283862f3fed743207c02f`. `MMAP_CLEANUP=0` still gives `dc24ce65…`, the library that ran. The BigMoeOnEdge build uses `MMAP_CLEANUP=0`, so its library stays the same and keeps this leak.
 
 ## Not done
 

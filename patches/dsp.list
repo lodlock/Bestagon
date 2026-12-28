@@ -3,6 +3,7 @@
 base      ggml-hexagon-open.patch
 td_trace  ggml-hexagon-hmx-attest.patch
 base      ggml-hexagon-shutdown.patch
+cleanup   ggml-hexagon-dsp-mmap-cleanup.patch
 td_trace  ggml-hexagon-td-trace.patch
 sync      ggml-hexagon-sync-exp.patch
 diag      ggml-hexagon-diag.patch

@@ -7,7 +7,8 @@
  *             dspqueue_close fails, when the timers never stop (HMX), when the main thread never started, and when
  *             a batch outlasts the bounded wait.
  *   argv[1] = "unfixed" (functions built without ggml-hexagon-shutdown.patch): the stall must appear, which shows
- *             the model can fail. */
+ *             the model can fail.
+ *   argv[1] = "uncleaned" (built without ggml-hexagon-dsp-mmap-cleanup.patch): mappings must be left behind after stop. */
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -30,6 +31,11 @@
 typedef int AEEResult;
 typedef uint64_t remote_handle64;
 typedef void * dspqueue_t;
+typedef uint32_t uint32;
+#define AEE_EFAILED 1
+#define AEE_ENOMEMORY 2
+#define HTP_MAX_MMAPS 8
+struct htp_mmap { uint64_t base, size; uint32_t fd, flags; };
 
 struct htp_context {
     pthread_t   main_thread;
@@ -43,6 +49,7 @@ struct htp_context {
     bool        hmx_enabled;
     void *      ddr_spad_base;
     size_t      ddr_spad_size;
+    struct htp_mmap mmap[HTP_MAX_MMAPS];
 };
 struct htp_handle { struct htp_context * ctx; };
 
@@ -77,6 +84,9 @@ static void hmx_queue_free(void * p) { CHECK(p); atomic_fetch_or(&g_released, 4)
 static void dma_proxy_free(void * p) { CHECK(p); atomic_fetch_or(&g_released, 8); }
 static void dma_queue_free(void * p) { CHECK(p); }
 static void vtcm_free(struct htp_context * c) { (void) c; atomic_fetch_or(&g_released, 16); }
+static int g_maps, g_bad_unmap;
+static uint64_t htp_mmap(uint32_t fd, uint64_t size, uint32_t flags) { (void) flags; CHECK(size); g_maps++; return 0x1000000ull * (fd & 0xff) + 0x1000; }
+static void htp_munmap(uint64_t va, uint64_t size, uint32_t flags) { (void) flags; if (!va || !size) g_bad_unmap++; g_maps--; }
 static void yhx_power_stop(void * c) { CHECK(c); atomic_fetch_or(&g_released, 32); }
 
 #define YHX_OPEN 1
@@ -102,8 +112,27 @@ static double run(bool sleeps, bool hmx, bool with_main, int close_err, int batc
     return took;
 }
 
+/* Two mappings, one given back by the host. cleaned = with the cleanup patch. */
+static void mappings(bool cleaned) {
+    static int dummy;
+    struct htp_context * c = calloc(1, sizeof(*c));
+    struct htp_handle h = { c };
+    const remote_handle64 rh = (remote_handle64) (uintptr_t) &h;
+    for (int i = 0; i < HTP_MAX_MMAPS; i++) c->mmap[i].fd = (uint32_t) -1;
+    c->dsp_queue = c->hvx_queue = c->dma_proxy = &dummy;
+    CHECK(htp_iface_mmap(rh, 10, 4096) == 0 && htp_iface_mmap(rh, 11, 4096) == 0 && htp_iface_mmap(rh, 11, 4096) == 0 && g_maps == 2);
+    CHECK(htp_iface_munmap(rh, 10) == 0 && g_maps == 1);
+    CHECK(htp_iface_munmap(rh, (uint32_t) -1) == 0 && !g_bad_unmap == cleaned); /* empty slots are not touched */
+    g_maps = 1; g_bad_unmap = 0;
+    CHECK(htp_iface_stop(rh) == 0 && h.ctx == NULL && g_bad_unmap == 0);
+    CHECK(g_maps == (cleaned ? 0 : 1));
+    puts(cleaned ? "PASS: stop gives back every mapping" : "PASS: without the cleanup patch a mapping is left behind");
+}
+
 int main(int argc, char ** argv) {
     const bool fixed = argc > 1 && !strcmp(argv[1], "fixed");
+    if (argc > 1 && strcmp(argv[1], "unfixed")) mappings(fixed);
+    if (argc > 1 && !strcmp(argv[1], "uncleaned")) return 0;
     const int all = 1 | 2 | 8 | 16 | 32;
     const double idle = run(true, false, true, 0, 0, 0, all);
     printf("idle HVX-only stop: %.0f ms, stalls %d\n", idle, atomic_load(&g_stalls));
