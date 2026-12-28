@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # The real host backend, with the patches of patches/host.list, on a fake NPU driver (lifecycle/fake_npu.c, which computes nothing):
-# waiting before reads, ending and restarting the session. Then each correction is taken out, and its test must fail.
+# waiting before reads, ending and restarting the session, and keeping a buffer meanwhile. Then each correction is taken out, and its test must fail.
 #   GGML_DIR, OUT, CC, CXX, EXTRA_PATCHES as in run_stop_test.sh   needs gcc with its address and thread checkers
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); OPEN_DIR=$(cd "$HERE/.." && pwd); REPO=$(cd "$OPEN_DIR/../.." && pwd)
@@ -31,6 +31,11 @@ mutant no_count      's/^    return n > 0;/    return false;/'
 mutant no_end        's/^    if (g_hex_shutting_down) {/    if (false) {/'
 mutant no_lock       "$(within ggml_backend_hexagon_shutdown) s/^    std::lock_guard.*//"
 MUTANTS="$MUTANTS no_count no_end no_lock"
+mutant twice         's/^    g_hex_detached.erase(it);//'
+mutant lost_handle   's/^    auto sbuf = std::make_unique<ggml_hexagon_shared_buffer>(sess, it->second.mem);/&/; /^static ggml_backend_buffer_t ggml_backend_hexagon_reattach_buffer(.*{$/,/^}/ s/^    auto sess    = dev_ctx->session();/    ggml_hexagon_detached kept = it->second; g_hex_detached.erase(it); auto sess = dev_ctx->session(); it = g_hex_detached.emplace(handle, kept).first;/'
+mutant any_buffer    's/ || ggml_backend_buffer_get_usage(buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {/) {/'
+mutant not_finished  "/^static uint64_t ggml_backend_hexagon_detach_buffer(.*{\$/,/^}/ s/^    sbuf->sess->flush_sync();//"
+MUTANTS="$MUTANTS twice lost_handle any_buffer not_finished"
 
 # every source with each checker, all at once
 SRCS="$G/ggml.c $G/ggml.cpp $G/ggml-alloc.c $G/ggml-backend.cpp $G/ggml-backend-meta.cpp $G/ggml-quants.c $G/ggml-threading.cpp $G/gguf.cpp
@@ -60,5 +65,7 @@ noticed address no_wait waits_device; noticed address no_wait waits_host; notice
 for c in busy_buffer busy_backend busy_event after_shutdown cycles stop_error race_create race_restart; do good address $c; done; good thread race_create; good thread race_restart
 for c in busy_buffer busy_backend busy_event; do noticed address no_count $c; done
 noticed address no_end after_shutdown; noticed address no_lock race_restart; noticed thread no_lock race_create
+for c in detach_keeps detach_once detach_failed_start detach_weights detach_pending; do good address $c; done
+noticed address twice detach_once; noticed address lost_handle detach_failed_start; noticed address any_buffer detach_weights; noticed address not_finished detach_pending
 [ $bad = 0 ] || exit 1
 echo "ALL LIFECYCLE TESTS PASSED"

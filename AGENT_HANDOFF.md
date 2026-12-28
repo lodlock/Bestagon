@@ -107,6 +107,8 @@ The faults the review found, one commit per subject, each with a test in `host-t
 - **Ending and restarting the session** (`ggml-hexagon-host-lifecycle.patch`): shutdown and reset refuse while a backend, buffer or event exists; before, those pointed to freed memory. Devices stay valid after a shutdown, creating something then gives NULL, and one lock covers creating, shutdown, reset and restart.
   - **Changed for users:** a shutdown that left something alive used to go through and now returns `AEE_EITEMBUSY`. By reading YuE2's code (`hexagon-open`): it shuts down only when no job runs, a job frees its objects on the normal path, and on any error code its service ends the process, as before. Not run.
 - **Mappings on the DSP side** (`ggml-hexagon-dsp-mmap-cleanup.patch`): stopping a session left mapped what the host had not unmapped. **All 16 hashes are new and none has run on a phone**; v81 default `19f8a3e56934573645ffde4b21ef025fd061e5b8f2c283862f3fed743207c02f`. `MMAP_CLEANUP=0` still gives `dc24ce65…`, the library that ran. The BigMoeOnEdge build uses `MMAP_CLEANUP=0`, so its library stays the same and keeps this leak.
+- **Detaching and reattaching a buffer** (`ggml-hexagon-host-detach.patch`, the last commit, can be left out): a handle works once, a failed session start loses nothing, weights are refused, and the memory's address stays the same. Whether a phone's driver accepts mapping the same memory in a new session is unknown.
+- Checked in WSL on 27 December, with all four parts: 16 of 16 hashes, isolation, host, stop, lifecycle, sync model, `coh2`, and the host file compiles for Android. Not run on GitHub.
 
 ## Not done
 

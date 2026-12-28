@@ -4,4 +4,5 @@ base      ggml-hexagon-host-open.patch
 base      ggml-hexagon-shutdown.patch
 base      ggml-hexagon-host-read-wait.patch
 base      ggml-hexagon-host-lifecycle.patch
+base      ggml-hexagon-host-detach.patch
 diag      ggml-hexagon-diag-host.patch

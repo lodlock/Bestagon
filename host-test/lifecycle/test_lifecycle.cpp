@@ -80,11 +80,26 @@ static void race_restart() {
         if (i & 1) { CHECK(shut() == 0); CHECK(npu_sessions == 0); t.join(); CHECK(reinit() == 0); } else { CHECK(reinit() == 0); CHECK(npu_sessions == 0); t.join(); } CHECK(works()); CHECK(reset() == 0); } npu_stop_ms = 0;
 }
 
+typedef uint64_t (*detach_t)(ggml_backend_buffer_t); typedef ggml_backend_buffer_t (*attach_t)(ggml_backend_dev_t, uint64_t); typedef int (*info_t)(uint64_t, void **, int *, size_t *); typedef int (*drop_t)(uint64_t);
+struct Det { detach_t detach = fn<detach_t>("ggml_backend_hexagon_detach_buffer"); attach_t attach = fn<attach_t>("ggml_backend_hexagon_reattach_buffer"); info_t info = fn<info_t>("ggml_backend_hexagon_detached_buffer_info"); drop_t drop = fn<drop_t>("ggml_backend_hexagon_free_detached_buffer"); };
+static ggml_backend_buffer_t filled(bool host, size_t n, float x) { auto b = ggml_backend_buft_alloc_buffer(host ? ggml_backend_dev_host_buffer_type(dev) : ggml_backend_dev_buffer_type(dev), n * 4); auto p = (float *) ggml_backend_buffer_get_base(b); for (size_t i = 0; i < n; i++) p[i] = x + i; return b; }
+static bool holds(ggml_backend_buffer_t b, size_t n, float x) { auto p = (float *) ggml_backend_buffer_get_base(b); for (size_t i = 0; i < n; i++) if (p[i] != x + i) return false; return true; }
+static bool compute_in(ggml_backend_buffer_t buf) { // the NPU uses this very buffer
+    ggml_backend_t b = ggml_backend_dev_init(dev, nullptr); ggml_context * c = ggml_init({ ggml_tensor_overhead() * 8 + ggml_graph_overhead(), nullptr, true }); ggml_tensor * x = ggml_new_tensor_1d(c, GGML_TYPE_F32, 1024), * y = ggml_new_tensor_1d(c, GGML_TYPE_F32, 1024), * z = ggml_add(c, x, y); auto g = ggml_new_graph(c); ggml_build_forward_expand(g, z);
+    ggml_tallocr a = ggml_tallocr_new(buf); for (auto t : { x, y, z }) ggml_tallocr_alloc(&a, t); ggml_backend_graph_compute(b, g); const bool ok = all((float *) z->data, 1024, 42); ggml_free(c); ggml_backend_free(b); return ok; }
+static void detach_keeps() { Det d; for (int host = 0; host < 2; host++) for (int full = 0; full < 2; full++) { auto b = filled(host, 1 << 16, 7); auto base = ggml_backend_buffer_get_base(b); auto h = d.detach(b); CHECK(h); CHECK(npu_mapped == 1); // the session's own
+        void * p; int fd; size_t n; CHECK(d.info(h, &p, &fd, &n) == 0 && p == base && fd > 0 && n == 4 << 16); CHECK((full ? shut() : reset()) == 0); CHECK(npu_mapped == 0 && npu_allocated == 1); if (full) { CHECK(!d.attach(dev, h)); CHECK(reinit() == 0); }
+        b = d.attach(dev, h); CHECK(b); if (!b) return; CHECK(ggml_backend_buffer_get_base(b) == base); CHECK(ggml_backend_buffer_is_host(b) == !!host); CHECK(holds(b, 1 << 16, 7)); CHECK(compute_in(b)); CHECK(reset() == AEE_EITEMBUSY); ggml_backend_buffer_free(b); CHECK(reset() == 0); CHECK(npu_allocated == 0 && npu_mapped == 0); } }
+static void detach_once() { Det d; auto h = d.detach(filled(false, 4096, 1)); auto a = d.attach(dev, h); CHECK(a); CHECK(!d.attach(dev, h)); CHECK(d.drop(h) == AEE_EBADPARM); CHECK(d.info(h, nullptr, nullptr, nullptr) == AEE_EBADPARM); CHECK(compute_in(a)); ggml_backend_buffer_free(a); h = d.detach(filled(false, 4096, 1)); CHECK(d.drop(h) == 0); CHECK(d.drop(h) == AEE_EBADPARM); CHECK(!d.attach(dev, h)); CHECK(!d.attach(dev, 0)); }
+static void detach_failed_start() { Det d; auto h = d.detach(filled(false, 4096, 3)); CHECK(reset() == 0); npu_fail_mmap = 1; for (int i = 0; i < 3; i++) { ggml_backend_buffer_t a = nullptr; try { a = d.attach(dev, h); } catch (const std::exception &) {} CHECK(!a); } npu_fail_mmap = 0; CHECK(npu_allocated == 1); auto a = d.attach(dev, h); CHECK(a && holds(a, 4096, 3)); ggml_backend_buffer_free(a); }
+static void detach_weights() { Det d; Add w(ggml_backend_dev_buffer_type(dev)); ggml_backend_buffer_set_usage(w.b, GGML_BACKEND_BUFFER_USAGE_WEIGHTS); CHECK(!d.detach(w.b)); CHECK(!d.detach(nullptr)); float x = 5, y = 0; ggml_backend_tensor_set(w.x, &x, 0, 4); ggml_backend_tensor_get(w.x, &y, 0, 4); CHECK(y == 5); }
+static void detach_pending() { Det d; ggml_backend_t b = ggml_backend_dev_init(dev, nullptr); auto a = new Add(ggml_backend_dev_buffer_type(dev)); ggml_backend_graph_compute_async(b, a->g); const size_t off = (char *) a->z->data - (char *) ggml_backend_buffer_get_base(a->b); auto h = d.detach(a->b); a->b = nullptr; ggml_backend_free(b); auto r = d.attach(dev, h); CHECK(all((float *) ((char *) ggml_backend_buffer_get_base(r) + off), 2048, 42)); ggml_backend_buffer_free(r); delete a; }
+
 int main(int, char ** v) {
     setvbuf(stdout, nullptr, _IONBF, 0); const std::string k = v[1]; reg = ggml_backend_hexagon_reg(); if (!reg) { puts("FAIL no backend"); return 1; } dev = ggml_backend_reg_dev_get(reg, 0);
     const struct { const char * n; void (*f)(); } cases[] = { { "waits_device", [] { waits(false); } }, { "waits_host", [] { waits(true); } },
 #define C(x) { #x, x }
-        C(weights_thread), C(busy_buffer), C(busy_backend), C(busy_event), C(after_shutdown), C(cycles), C(stop_error), C(race_create), C(race_restart) };
+        C(weights_thread), C(busy_buffer), C(busy_backend), C(busy_event), C(after_shutdown), C(cycles), C(stop_error), C(race_create), C(race_restart), C(detach_keeps), C(detach_once), C(detach_failed_start), C(detach_weights), C(detach_pending) };
     for (auto & c : cases) if (k == c.n) { c.f(); CHECK(npu_bad == 0); if (!bad) printf("ok   %s\n", c.n); fflush(stdout); _Exit(bad != 0); }
     printf("FAIL no case %s\n", v[1]); return 1;
 }
