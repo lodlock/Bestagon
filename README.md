@@ -49,6 +49,23 @@ The known hashes include it; without it you get a different library that has not
 Read [COMPATIBILITY.md](COMPATIBILITY.md) first. Host and DSP library must come from the same ggml and the same patches: **a mismatch runs wrong operations without an error.**
 `manifest.json` records what a library was built from.
 
+## BigMoeOnEdge server
+
+`bigmoe/` builds the server of [BigMoeOnEdge](https://github.com/Helldez/BigMoeOnEdge) v0.59.0 for arm64 Android and a DSP library for its newer ggml, from source and with one command. It also needs unzip and binutils;
+the compiler, CMake and the Android NDK are fetched if they are missing (the NDK is Google's, under the Android SDK terms):
+
+```sh
+bash bigmoe/build.sh ~/bestagon-tools out/bigmoe
+```
+
+The output is `libbestagon-bigmoe-server.so` (a program, named so that Android installs it), `libbestagon-bigmoe-htp-v81.so`, `manifest.json`, `SHA256SUMS` and the licences. The script fails if the hashes differ from `bigmoe/SHA256SUMS`.
+The two files belong together and to nothing else. Start the server with `GGML_HEXAGON_DMA64=0`, and with `ADSP_LIBRARY_PATH` set to the folder of the library. It needs an armv8.7 processor with i8mm.
+If the NPU does not answer for 120 seconds the server ends itself; `GGML_HEXAGON_WAIT_LIMIT` changes that (seconds, 0 = never).
+Unlike upstream, the extra transform (FWHT) for Q6_K, Q8_0 and F8_E4M3 weights is off by default: with it `test-backend-ops` failed for Q6_K and Q8_0 on a phone, without it both passed. `GGML_HEXAGON_MM_FWHT=1` turns it on.
+`GGML_HEXAGON_WEIGHT_REFRESH=1` is for finding faults only: the DSP reads every weight anew in every batch, which is slow. It is off by default.
+
+**The library has run on one SM8850 phone, in these multiplication tests and with one model. This server has not run on a phone.** With that model, a Gemma 4 26B with experts, the engine refused the NPU: it chose the CPU's next token in only 61% of positions.
+
 ## Tests
 
 With the variables above, on the desktop: `host-test/run_isolation_test.sh` (no SDK file is used), `run_host_tests.sh`, `run_stop_test.sh`, `PART=model host-test/run_sync_test.sh` and `probe/coh2/test_desktop.sh`.

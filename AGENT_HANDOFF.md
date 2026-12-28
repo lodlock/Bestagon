@@ -1,6 +1,6 @@
 # Bestagon: current state
 
-A living file: update it with the work that changes the state. The rules are in [AGENTS.md](AGENTS.md), what has been tested is in [VALIDATION.md](VALIDATION.md). State: 23 December 2026.
+A living file: update it with the work that changes the state. The rules are in [AGENTS.md](AGENTS.md), what has been tested is in [VALIDATION.md](VALIDATION.md). State: 27 December 2026.
 
 ## Releases
 
@@ -9,7 +9,7 @@ A living file: update it with the work that changes the state. The rules are in 
 | `v0.1.1` | `4a57314` | The latest. Wrong results for some weight types on ggml's default route: set `GGML_HEXAGON_MM_SELECT=2` |
 | `v0.1.0` | `90176fa` | `build-llvm.sh` names a toolchain address that never existed. Same runtime. Left as it is; tags are not moved |
 
-**`v0.1.2`, committed on `main`, neither pushed nor tagged:** the LLVM correction below. `build-llvm.sh` applies `patches/llvm-hexagon-qfp-restore.patch`, `build-dsp.sh` refuses a compiler without it, and all 16 hashes are new. `shim/` and the ggml patches are unchanged, and so is the interface to the host.
+**`v0.1.2`, released on 23 December (commit `534a9d7`):** the LLVM correction below. `build-llvm.sh` applies `patches/llvm-hexagon-qfp-restore.patch`, `build-dsp.sh` refuses a compiler without it, and all 16 hashes are new. `shim/` and the ggml patches are unchanged, and so is the interface to the host.
 
 Source only, no compiled libraries. Bestagon was extracted from [YuE2-Android](https://github.com/lodlock/YuE2-Android), its first user; the history before the extraction is in that project's `AGENT_HANDOFF.md`, up to round 50.
 
@@ -28,9 +28,11 @@ The tag's hash run builds the compiler again because it started nine minutes bef
 
 On GitHub the compiler build takes 1 to 2 hours. It is then cached until `toolchain.env` or `build-llvm.sh` changes, or until GitHub drops the cache (by default after 7 days without use). Hashes and isolation take about 10 minutes, `coh2` about 14.
 
+For `v0.1.2` all four GitHub runs passed (`main` and tag; desktop tests and the 16 hashes with a newly built compiler).
+
 ## Offline kit
 
-`.local/offline-kit` (private, ignored by Git, not in a clone) holds `v0.1.2` (as `main`; the tag does not exist yet) and what is needed to build and check it without network: `setup.sh`, `check.sh`, `build-compiler.sh`. Its ready-made compiler and `build-compiler.sh` have the LLVM correction.
+`.local/offline-kit` (private, ignored by Git, not in a clone) holds `v0.1.2` (with its tag) and what is needed to build and check it without network: `setup.sh`, `check.sh`, `build-compiler.sh`. Its ready-made compiler and `build-compiler.sh` have the LLVM correction.
 Tested on 23 December with the network cut off, on an Ubuntu 24.04 in WSL: the compiler of `v0.1.1` is refused; all 8 checks of `check.sh` pass, 16 of 16 hashes among them; the compiler built from the kit's source has the same clang, byte for byte, and gives the same 16 hashes. The installation of the kit's Ubuntu packages was not repeated; they did not change.
 One run of `sync-1` there failed with "no overlap". The test, not the library: `test_sync_race.c` needs two threads inside a batch at the same moment, and left that to chance. On an overloaded computer 44 of 669 runs failed, on an idle one 0 of 297. Now the threads wait for each other at 6 of 3000 rounds: 0 of 455 overloaded runs failed, none of 124 on one processor, and a planted data race is still found.
 After a release, refresh `Bestagon.bundle` and `SHA256SUMS`, and the compiler if `toolchain.env` or its patch changed. Never publish the kit: it contains third-party packages with their own terms.
@@ -54,6 +56,49 @@ YuE2 pins `v0.1.1` as the submodule `third_party/bestagon`, on its local branch 
 - **Weights must not be rewritten between batches with the current host patches.** The library refreshes the cache only for tensors that are not read-only weights (stock empties the whole cache), so the DSP could read old data. A private draft host patch in `.local/llama-test/stream` sends rewritten weights as ordinary tensors and lets whole experts be written while the DSP works. Desktop tests pass; **not run on a phone** and not part of `patches/`.
 - The test package, a program that measures memory at every stage, and a feasibility report on shared memory are private, in `.local/llama-test` and `.local/reference`.
 
+## BigMoeOnEdge, first build (25 December, PC only)
+
+A private build for an app, in `.local/bigmoe`; nothing of it is in `patches/`. Source: BigMoeOnEdge v0.59.0 (`9c11f8a`) with `Helldez/llama.cpp` `2cde9986`, whose `ggml-hexagon` is newer than the pinned one. First phone result: below.
+
+- `open`, `shutdown` and `sync-exp` apply (one hunk with fuzz 1). In `host-open` only the first CMake hunk had to move. The shim lacks nothing: no new SDK function.
+- v81 libraries: `baseline` `027825559d82…`, `merge` `ef0e9068726a…`, each built twice with the same hash.
+- **This engine rewrites weights all the time**, the case the section above warns of. A host patch now sends a weight as an ordinary tensor once after each write. Tested with the real host code on ggml's stub driver, four writer threads: no old weights read; without the patch the test fails.
+- The new main loop compares with `QURT_ETIMEDOUT`, which has no open source, and gives up after 1000 unknown errors. The open build keeps trying until it is stopped.
+- The engine loads every `libggml-*.so` beside its executable. For an app that carries other ggml libraries it is built as one executable with that search off.
+- Passed: isolation, host, stop (with 3000 unknown answers in a row), sync model, the engine's repack test, the scan for the LLVM fault, and 52 of 52 weight conversions in QEMU (21 of 52 wrong with the uncorrected compiler).
+- Unknown: everything a phone shows, the time the refreshing costs, and `merge` with the new operations.
+
+**Dense models with the same build** (25 December, PC only, private in `.local/dense`; ggml's stub driver with the library's real mapping code, no computing):
+
+- A 4B model goes wholly on the NPU with `--devices HTP0 --gpu-layers 99`, without remapping. Without `--devices` it stays on the CPU, although the log says "offloaded". `--prefill-device HTP0` reads on the NPU and writes on the CPU, and compares both while loading.
+- Above the window of 3,200 MiB the host cuts the graph and the library remaps: about 6.7 GB per token for a 12B Q4_0 shape. With 16 of its 40 layers on the NPU nothing is remapped. The cost on a phone is unknown.
+- The host waited for the DSP without an end. A private patch ends the process after `GGML_HEXAGON_WAIT_LIMIT` seconds (120).
+
+### First phone result (27 December, reported from the app's test): the engine refuses the NPU
+
+With library `027825559d82…` the engine's own check agrees with the CPU on 61% of tokens (it wants 80%). `MUL_MAT` and `MUL_MAT_ID` fail for Q8_0 and Q6_K, not for Q4_K and Q5_0.
+
+- **The failed tests:** the newer ggml-hexagon turns on a transform (FWHT) for Q6_K, Q8_0 and F8_E4M3; in the pinned version it was off, and both types passed on the phone. It cuts off large weights. In QEMU the weight error is 0.0016 to 0.0023 for evenly spread weights (test limit 0.0005) and 0.00016 at most for bell-shaped ones. With `GGML_HEXAGON_MM_FWHT=0` both types pass on the phone (`MUL_MAT` 151 of 151, `MUL_MAT_ID` 170 of 170; library `16c292305a15…`).
+- **Second fault, likely cause:** the model is a Gemma 4 26B with experts. The HMX integer route rounds activations to 8 bits with one maximum per 2048 columns (the CPU: 256 or 32), so a few very large channels wipe out the small values beside them. That is upstream's design, read from the code and estimated with random data, not proven on the model. Phone figures (agreement / mean KL): defaults 61% / 1.98; without the transform 61% / 2.26; also without fusions 58% / 2.40; `GGML_HEXAGON_MM_SELECT=2` 71% / 0.73. The engine's author reports 81% / 0.60 for this kind of model. llama.cpp issue 32198 (16-bit overflow) is open, without a fix.
+- **Decided (27 December):** no further search on the PC; the app moves to Qwen3.6-35B-A3B. Still possible in passing: phone runs with `MM_SELECT=2 OPLOWER=0` and `MM_SELECT=1 OPLOWER=0`. If overflow remains, scale the rows in the 16-bit route (a new library). Otherwise a Qwen model.
+- **New server `c041edf3baa3…`** (checked on the stub only, not on a phone): `ggml-hexagon-host-mm-defaults.patch` turns the transform off by default and adds the diagnostic `GGML_HEXAGON_WEIGHT_REFRESH=1`.
+- The QEMU check of 25 December ("52 of 52") allowed errors up to 0.01 and could not show this.
+
+### The BigMoeOnEdge pair from public sources (27 December, PC only)
+
+In `bigmoe/`; use and limits are in the README. The library has run on one phone (above), **the server has not**.
+
+- `bigmoe/build.sh <tools> <output>` fetches the pinned sources, builds the DSP library (`baseline`) and the server, and compares both with `bigmoe/SHA256SUMS`. Three builds from fresh clones in different folders gave the same files: library `16c292305a15…`, server `c498d484ad13…`. With the changed default the server is `c041edf3baa3…` (one clean build). Not run on GitHub; the NDK download and a compiler built from zero were not part of these runs.
+- The library's seven runtime functions now come from LLVM's source, not from the ready-made archive. Five are the same code; the two half/float conversions differ in code and gave the same result for every possible input in QEMU. Apart from them only addresses changed. The picolibc headers still come from the ready-made download.
+- **Missing waits:** reading a tensor or clearing a buffer did not wait for the DSP. `ggml-hexagon-host-read-wait.patch` adds the wait, except for weights, which other threads use while a graph runs. Six of seven checks fail without it, all pass with it, also under the thread checker. By reading the code, the engine's normal path never met this: its scheduler waits first.
+- Without that patch the script gives the server of 25 December (`b72785e2…`) again, except for its build ID.
+- `build-dsp.sh` gets three optional inputs (`LATE_PATCHES`, `LIB_PREFIX`, `RUNTIME`). With them unset nothing changes: 16 of 16 hashes, isolation, host, stop, sync model and `coh2` pass.
+- To repeat on a phone with the new pair: loading, the F32 x F16 multiplications, the same text on CPU and NPU, speed.
+
+## Experiments on local branches
+
+Work on checkpoints, session reset, DSP cleanup and detaching buffers is on local `exp/` branches, not merged. The notes and the review are private, in `.local/handoff` and `.local/review014`.
+
 ## Not done
 
 - **No phone test of YuE2 built from the pinned submodule, or of the changed shutdown.** That happens in YuE2.
@@ -62,7 +107,7 @@ YuE2 pins `v0.1.1` as the submodule `third_party/bestagon`, on its local branch 
 
 ## Next
 
-1. Release `v0.1.2`: push `main` and tag it, each with the owner's yes. The push starts a new compiler build on GitHub, 1 to 2 hours. Then refresh the kit's bundle, so that it has the tag.
+1. The BigMoeOnEdge build on a phone with a Qwen model, and with the new server.
 2. The phone test in YuE2, with the new library, Q5_K_M or Q6_K included and the changed shutdown, before it moves its pin.
 3. If wanted: report the bug to LLVM; look for the cause of the F32 x F16 failures.
 

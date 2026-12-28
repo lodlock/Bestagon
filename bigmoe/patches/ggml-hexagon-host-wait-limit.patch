@@ -1,0 +1,43 @@
+Host side, after ggml-hexagon-host-name.patch. MIT, like ggml.
+If the NPU gives no answer for GGML_HEXAGON_WAIT_LIMIT seconds (default 120, 0 = wait for ever), the process ends with a message. The calling app
+would otherwise hang without an error.
+
+--- a/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -131,6 +131,7 @@
+     return "unknown";
+ }
+ 
++int    opt_wait_limit  = 120;                      // seconds without an answer from the NPU before the process is ended (0 = wait forever)
+ size_t opt_mbuf_dyn    = 512ul * 1024 * 1024;      // max dynamic (compute) buffer size
+ size_t opt_mbuf_static = 1ul * 1024 * 1024 * 1024; // max static (weight/KV) buffer size
+ size_t opt_mbuf_total  = 0;                        // total buffer space limit (0 = unconstrained)
+@@ -2010,6 +2011,8 @@
+             ? std::chrono::steady_clock::now() + std::chrono::milliseconds(opt_oppoll)
+             : std::chrono::steady_clock::time_point::max();
+ 
++        const auto wait_start = std::chrono::steady_clock::now();
++
+         int err = 0;
+         for (;;) {
+             const uint32_t timeo = (opt_oppoll == 1 || (opt_oppoll > 1 && std::chrono::steady_clock::now() < poll_deadline))
+@@ -2019,6 +2022,10 @@
+             if (err != AEE_EEXPIRED && err != AEE_EWOULDBLOCK) {
+                 break;
+             }
++            // The NPU may still use the buffers, so nothing can be freed or reused here: only the end of the process is safe.
++            if (opt_wait_limit > 0 && std::chrono::steady_clock::now() - wait_start > std::chrono::seconds(opt_wait_limit)) {
++                GGML_ABORT("ggml-hex: %s no answer from the NPU for %d s\n", this->c_name(), opt_wait_limit);
++            }
+         }
+ 
+         if (err != 0) {
+@@ -3848,6 +3855,8 @@
+     const char * str_ar_select = getenv("GGML_HEXAGON_AR_SELECT");
+     const char * str_ar_scatter = getenv("GGML_HEXAGON_AR_SCATTER");
+     const char * str_ndev     = getenv("GGML_HEXAGON_NDEV");
++    const char * str_wait     = getenv("GGML_HEXAGON_WAIT_LIMIT");
++    if (str_wait) opt_wait_limit = atoi(str_wait);
+     const char * str_arch     = getenv("GGML_HEXAGON_ARCH");
+     const char * str_vmem     = getenv("GGML_HEXAGON_VMEM");
+     const char * str_mbuf     = getenv("GGML_HEXAGON_MBUF");

@@ -14,7 +14,7 @@ HERE=$(cd "$(dirname "$0")" && pwd); OPEN_DIR=$(cd "$HERE/.." && pwd); REPO=$(cd
 OUT=${OUT:-$HERE/build/isolation}; rm -rf "$OUT"; mkdir -p "$OUT"
 B="$HEX_LLVM_RELEASE/bin"; bad=0
 ok() { echo "ok   $*"; }; fail() { echo "FAIL $*"; bad=1; }
-unset ARCH SYNC_EXP SYNC_STATS DIAG FAULT_INJECT PWR_EXP COPY_EXP TD_TRACE
+unset ARCH SYNC_EXP SYNC_STATS DIAG FAULT_INJECT PWR_EXP COPY_EXP TD_TRACE LATE_PATCHES LIB_PREFIX RUNTIME
 HEXAGON_SDK_ROOT=/nonexistent HEXAGON_TOOLS_ROOT=/nonexistent DEFAULT_HEXAGON_TOOLS_ROOT=/nonexistent DEPS=1 OUT="$OUT/dsp" sh "$OPEN_DIR/build-dsp.sh" > "$OUT/build.log" 2>&1
 L="$OUT/dsp/libggml-htp-v81.so"
 want=$(tr -d '\r' < "$OPEN_DIR/builds.txt" | awk '!/^#/ { print $1; exit }')

@@ -115,12 +115,23 @@ The attribute block of 256 bytes is opaque, as in lightforge; no field is read o
 | tinygrad | `0222baafcf1a` * | MIT | declarations, re-written | `third_party/licenses/` |
 | LibreStatic/lightforge-hvx | `18022c06b2ae` | MIT | names, declarations, re-written | `third_party/licenses/` |
 | compiler-rt builtins | LLVM 23.1.6, as built by [qualcomm/toolchain_for_hexagon](https://github.com/qualcomm/toolchain_for_hexagon) | Apache-2.0 with LLVM exception | object code, linked in | in LLVM; the exception waives notices for this use |
+| compiler-rt builtins for `bigmoe/` | `68cfe8c439c0`, seven files of `compiler-rt/lib/builtins`, compiled by `bigmoe/build-runtime.sh` | Apache-2.0 with LLVM exception | object code, linked in instead of the ready-made ones | in LLVM |
+| BigMoeOnEdge, for `bigmoe/` | `9c11f8abb361` (v0.59.0) | Apache-2.0 | source, downloaded and changed | copied to the output |
+| Helldez/llama.cpp, for `bigmoe/` | `2cde9986583d` | MIT; parts in `vendor/` have their own | source, downloaded and changed | copied to the output |
+| Android NDK, for `bigmoe/` | r30 (30.0.16248370) | Android SDK terms; its libc++ and compiler-rt: Apache-2.0 with LLVM exception | build tool; libc++ is linked into the server | in the NDK |
 | picolibc headers | the same package | BSD-style | headers at build time (question 9) | in each header |
 | clang, lld | `68cfe8c439c0` | Apache-2.0 with LLVM exception | build tool, with our `patches/llvm-hexagon-qfp-restore.patch` under the same licence | in LLVM |
 
 \* Not noted at the time. Found on 23 Dec 2026: our copy is identical to the file at this upstream commit.
 
 **Not used, and not to be used:** SDK headers, generated files, libraries or start-up objects; geode (AGPL-3.0); any interface whose layout would have to be guessed.
+
+## The `bigmoe/` build
+
+It uses the same declarations and shim as the library above, with a newer ggml-hexagon. The DSP library contains no ready-made object code: the seven runtime functions it needs are compiled from LLVM's source.
+**One ready-made package is still read:** the picolibc C headers of the qualcomm/toolchain_for_hexagon release (question 9). They are open source, and no compiled file of that package goes into the output.
+The patch `ggml-hexagon-open-peek.patch` exists because no open source gives the value of `QURT_ETIMEDOUT`; the value was not guessed.
+The open points at the top apply to these files too. The script builds them; whether to pass them on is the decision of whoever runs it.
 
 ## htp-ops-lib
 

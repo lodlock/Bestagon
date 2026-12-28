@@ -1,0 +1,21 @@
+Changes BigMoeOnEdge v0.59.0 (Apache-2.0; so is this patch), only where BMOE_LINKED_BACKENDS_ONLY is defined.
+
+--- a/core/src/plan/hardware_probe.cpp
++++ b/core/src/plan/hardware_probe.cpp
+@@ -486,7 +486,16 @@
+     // choice is ggml's own: the best of a backend's variants by the score they export, the CPU's
+     // modules last.
+     g_backends_linked = (uint32_t) ggml_backend_reg_count();
++#ifdef BMOE_LINKED_BACKENDS_ONLY
++    // An app's library folder can hold another program's libggml-*.so: use only what is linked in.
++    const std::string self;
++    if (true) {
++        (void) load_backend_modules_of;
++        (void) guard;
++    } else
++#else
+     const std::string self = pio::self_path();
++#endif
+     if (!self.empty()) {
+         const size_t slash = self.find_last_of("/\\");
+         const std::string dir = slash == std::string::npos ? std::string(".") : self.substr(0, slash);

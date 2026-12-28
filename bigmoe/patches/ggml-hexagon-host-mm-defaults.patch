@@ -1,0 +1,34 @@
+Host side, after ggml-hexagon-host-read-wait.patch. MIT, like ggml.
+Turns the online FWHT of Q6_K, Q8_0 and F8_E4M3 weights off by default, as in earlier versions of ggml-hexagon. It clips large values:
+with it test-backend-ops fails for Q8_0 and Q6_K on a phone, without it both pass. GGML_HEXAGON_MM_FWHT=1 turns it on again.
+GGML_HEXAGON_WEIGHT_REFRESH=1 is a diagnostic: every weight is sent as an ordinary tensor in every batch. Slow.
+
+--- a/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -137,7 +137,8 @@
+ size_t opt_mbuf_total  = 0;                        // total buffer space limit (0 = unconstrained)
+ 
+ int    opt_mm_select     = 3; // 3 = W8A8 INT HMX -> FP16 HMX -> HVX -> CPU (default), 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
+-int    opt_mm_fwht       = 1; // 0 = off, 1 = auto (default, Q6_K/Q8_0/F8_E4M3), 2 = always enable online block-32 FWHT in W8A8 HMX matmul
++bool   opt_weight_refresh = false; // diagnostic: the DSP drops its cached copy of every weight in every batch
++int    opt_mm_fwht       = 0; // 0 = off (default), 1 = auto (Q6_K/Q8_0/F8_E4M3), 2 = always enable online block-32 FWHT in W8A8 HMX matmul
+ int    opt_fa_select     = 3; // 3 = INT HMX W8A8 (default) -> FP16 HMX -> HVX -> CPU, 2 = FP16 HMX -> HVX -> CPU, 1 = HVX -> CPU, 0 = CPU
+ int    opt_fa_split      = 1; // 1 = head-split + team-split when n_kv_heads < N_cores (default), 0 = off
+ int    opt_li_select     = 2; // 2 = HMX -> HVX, 1 = HVX, 0 = CPU (unsupported)
+@@ -1653,7 +1654,7 @@
+ 
+         // The open DSP library keeps weights out of its cache maintenance; stock empties the whole cache around each batch.
+         // One that was written since its last batch goes as an ordinary tensor once, so that the DSP drops old lines of it.
+-        if (sbuf->mem->take_written(t->data, h.size)) {
++        if (sbuf->mem->take_written(t->data, h.size) || opt_weight_refresh) {
+             h.flags &= ~(uint32_t) HTP_TENSOR_WEIGHT;
+         }
+ 
+@@ -3935,6 +3936,7 @@
+     opt_nhmx      = str_nhmx     ? atoi(str_nhmx)                         : opt_nhmx;
+     opt_vtcm_size = str_vtcm_size ? parse_size(str_vtcm_size)                 : opt_vtcm_size;
+     opt_mm_select = str_mm_select ? atoi(str_mm_select)                   : opt_mm_select;
++    if (const char * v = getenv("GGML_HEXAGON_WEIGHT_REFRESH")) opt_weight_refresh = atoi(v) != 0;
+     opt_mm_fwht   = str_mm_fwht   ? atoi(str_mm_fwht)                     : opt_mm_fwht;
+     opt_fa_select = str_fa_select ? atoi(str_fa_select)                   : opt_fa_select;
+     opt_fa_split  = str_fa_split  ? atoi(str_fa_split)                   : opt_fa_split;

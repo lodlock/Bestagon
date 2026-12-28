@@ -1,0 +1,51 @@
+Reads of a tensor, and clearing a buffer, wait until the DSP has finished with the session's work, as writes already do.
+Without this a read right after an asynchronous graph can return old data. Weights are left out; the reason is in the code.
+MIT, like ggml. Apply after ggml-hexagon-host-wait-limit.patch.
+
+--- a/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -780,11 +780,20 @@
+     if (weights) ggml_hexagon_weight_written(sbuf, tensor);
+ }
+ 
++// The CPU may touch this memory only when the DSP has finished with it. No op writes a weight, and weights are
++// used from threads that do not own the session: there is nothing to wait for, and flushing would race its queue.
++static void ggml_hexagon_wait_unless_weights(ggml_backend_buffer_t buffer) {
++    if (ggml_backend_buffer_get_usage(buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
++        static_cast<ggml_hexagon_shared_buffer *>(buffer->context)->sess->flush_sync();
++    }
++}
++
+ static void ggml_backend_hexagon_buffer_get_tensor(ggml_backend_buffer_t buffer,
+                                                    const ggml_tensor *   tensor,
+                                                    void *                data,
+                                                    size_t                offset,
+                                                    size_t                size) {
++    ggml_hexagon_wait_unless_weights(buffer);
+     auto sbuf = (ggml_hexagon_shared_buffer *) buffer->context;
+     auto sess = sbuf->sess;
+     const uint32_t flags = htp_tensor_storage_flags(tensor);
+@@ -857,6 +866,7 @@
+                                                       size_t                n_copies,
+                                                       size_t                stride_tensor,
+                                                       size_t                stride_data) {
++    ggml_hexagon_wait_unless_weights(buffer);
+     auto sbuf = (ggml_hexagon_shared_buffer *) buffer->context;
+     auto sess = sbuf->sess;
+     const uint32_t flags = htp_tensor_storage_flags(tensor);
+@@ -923,6 +933,7 @@
+ }
+ 
+ static void ggml_backend_hexagon_buffer_clear(ggml_backend_buffer_t buffer, uint8_t value) {
++    ggml_hexagon_wait_unless_weights(buffer);
+     auto sbuf = (ggml_hexagon_shared_buffer *) buffer->context;
+     auto sess = sbuf->sess;
+     HEX_VERBOSE("ggml-hex: %s clear-buff base %p size %zu\n", sess->c_name(), (void *) sbuf->base(), sbuf->size());
+@@ -972,6 +983,7 @@
+                                                         void *                data,
+                                                         size_t                offset,
+                                                         size_t                size) {
++    ggml_hexagon_wait_unless_weights(buffer);
+     if (htp_tensor_is_stored_f16(tensor)) {
+         htp_unpack_tensor_lowered_f16(data, tensor, offset, size);
+         return;

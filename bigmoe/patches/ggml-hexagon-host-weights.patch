@@ -1,0 +1,156 @@
+For an engine that rewrites weights while it runs (BigMoeOnEdge streams experts into two slots). Host side only, after
+ggml-hexagon-host-open.patch and ggml-hexagon-shutdown.patch. MIT, like ggml. NOT RUN ON A PHONE.
+Stock ggml-hexagon empties the DSP's whole data cache around each batch. The open library refreshes the tensors of the batch and leaves
+out what is marked HTP_TENSOR_WEIGHT, so it could compute with the weights that were in a slot before, without an error.
+The host now remembers which weight memory the CPU wrote, and sends such a tensor without HTP_TENSOR_WEIGHT in the next batch that
+uses it, once. A resident weight costs this once after loading. Assumes that the sessions sharing a buffer run on one DSP.
+
+--- a/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -23,6 +23,7 @@
+ #include <queue>
+ #include <deque>
+ #include <algorithm>
++#include <map>
+ #include <cmath>
+ #include <initializer_list>
+ 
+@@ -441,6 +442,46 @@
+     int       fd   = -1;
+     size_t    size = 0;
+ 
++    // Weights the CPU wrote and no batch has refreshed yet: start -> end, disjoint, in steps of the DSP's cache walk (64 bytes)
++    std::mutex                     written_mtx;
++    std::map<uintptr_t, uintptr_t> written;
++    std::atomic<bool>              any_written{false};
++
++    // after the write, from any thread
++    void mark_written(const void * p, size_t n) {
++        if (n == 0) return;
++        uintptr_t a = (uintptr_t) p & ~(uintptr_t) 63, b = ((uintptr_t) p + n + 63) & ~(uintptr_t) 63;
++        std::lock_guard<std::mutex> lock(written_mtx);
++        auto it = written.upper_bound(a);
++        if (it != written.begin() && std::prev(it)->second >= a) --it;
++        while (it != written.end() && it->first <= b) {
++            a  = (std::min)(a, it->first);
++            b  = (std::max)(b, it->second);
++            it = written.erase(it);
++        }
++        written[a] = b;
++        any_written.store(true);
++    }
++
++    // Whether [p, p + n) has such a part. The caller sends it in a batch that refreshes all of it, so it is taken off the list.
++    bool take_written(const void * p, size_t n) {
++        if (n == 0 || !any_written.load()) return false;
++        const uintptr_t a = (uintptr_t) p & ~(uintptr_t) 63, b = ((uintptr_t) p + n + 63) & ~(uintptr_t) 63;
++        std::lock_guard<std::mutex> lock(written_mtx);
++        bool found = false;
++        auto it = written.upper_bound(a);
++        if (it != written.begin() && std::prev(it)->second > a) --it;
++        while (it != written.end() && it->first < b) {
++            const uintptr_t ra = it->first, rb = it->second;
++            found = true;
++            it = written.erase(it);
++            if (ra < a) written[ra] = a;
++            if (rb > b) { written[b] = rb; break; }
++        }
++        any_written.store(!written.empty());
++        return found;
++    }
++
+     std::unordered_set<ggml_hexagon_session *> clones;
+ 
+     ggml_hexagon_rpcmem_block(size_t size) {
+@@ -684,6 +725,12 @@
+     return GGML_STATUS_SUCCESS;
+ }
+ 
++// What a write to tensor can touch: its own storage, in the ggml or the tiled layout.
++static void ggml_hexagon_weight_written(ggml_hexagon_shared_buffer * sbuf, const ggml_tensor * tensor) {
++    const size_t size = (std::max)(ggml_nbytes(tensor), ggml_backend_buft_get_alloc_size(ggml_backend_buffer_get_type(tensor->view_src ? tensor->view_src->buffer : tensor->buffer), tensor));
++    sbuf->mem->mark_written(tensor->data, size);
++}
++
+ static void ggml_backend_hexagon_buffer_set_tensor(ggml_backend_buffer_t buffer,
+                                                    ggml_tensor *         tensor,
+                                                    const void *          data,
+@@ -711,6 +758,7 @@
+ 
+     if (htp_tensor_is_stored_f16(tensor)) {
+         htp_pack_tensor_lowered_f16(tensor, data, offset, size);
++        if (weights) ggml_hexagon_weight_written(sbuf, tensor);
+         return;
+     }
+ 
+@@ -722,11 +770,13 @@
+         if (offset % slice == 0 && size % slice == 0) {
+             htp_repack_tensor_tiled_range(tensor, data, offset, size);
+             ggml_hexagon_tensor_set_flags(htp_weight_storage(tensor), HTP_TENSOR_TILED);
++            ggml_hexagon_weight_written(sbuf, tensor);
+             return;
+         }
+     }
+ 
+     memcpy((char *) tensor->data + offset, data, size);
++    if (weights) ggml_hexagon_weight_written(sbuf, tensor);
+ }
+ 
+ static void ggml_backend_hexagon_buffer_get_tensor(ggml_backend_buffer_t buffer,
+@@ -788,12 +838,14 @@
+         for (size_t i = 0; i < n_copies; i++) {
+             htp_pack_tensor_lowered_f16(tensor, (const uint8_t *) data + i * stride_data, offset + i * stride_tensor, size);
+         }
++        ggml_hexagon_weight_written(sbuf, tensor);
+         return;
+     }
+ 
+     for (size_t i = 0; i < n_copies; i++) {
+         memcpy((uint8_t *) tensor->data + offset + i * stride_tensor, (const uint8_t *) data + i * stride_data, size);
+     }
++    ggml_hexagon_weight_written(sbuf, tensor);
+ }
+ 
+ static void ggml_backend_hexagon_buffer_get_tensor_2d(ggml_backend_buffer_t buffer,
+@@ -862,9 +914,10 @@
+         }
+         if (htp_tensor_is_stored_f16(tensors[i])) {
+             htp_pack_tensor_lowered_f16(tensors[i], data[i], offsets[i], sizes[i]);
+-            continue;
++        } else {
++            memcpy((char *) tensors[i]->data + offsets[i], data[i], sizes[i]);
+         }
+-        memcpy((char *) tensors[i]->data + offsets[i], data[i], sizes[i]);
++        ggml_hexagon_weight_written(sbuf, tensors[i]);
+     }
+ }
+ 
+@@ -873,6 +926,7 @@
+     auto sess = sbuf->sess;
+     HEX_VERBOSE("ggml-hex: %s clear-buff base %p size %zu\n", sess->c_name(), (void *) sbuf->base(), sbuf->size());
+     memset(sbuf->base(), value, sbuf->size());
++    sbuf->mem->mark_written(sbuf->base(), sbuf->size());
+ }
+ 
+ static ggml_backend_buffer_i ggml_backend_hexagon_buffer_interface = {
+@@ -1584,6 +1638,12 @@
+         h.ti   = ti;
+         h.data = t_offset;
+ 
++        // The open DSP library keeps weights out of its cache maintenance; stock empties the whole cache around each batch.
++        // One that was written since its last batch goes as an ordinary tensor once, so that the DSP drops old lines of it.
++        if (sbuf->mem->take_written(t->data, h.size)) {
++            h.flags &= ~(uint32_t) HTP_TENSOR_WEIGHT;
++        }
++
+         HEX_VERBOSE("ggml-hex: %s add-tensor #%u %s : bi %d data %p offset %zu size %zu flags 0x%x : %zu:%zu:%zu:%zu\n", sess->c_name(),
+                 ti, t->name, h.bi, (void*) t->data, (size_t) t_offset, (size_t) h.size, h.flags,
+                 (size_t) h.ne[0], (size_t) h.ne[1], (size_t) h.ne[2], (size_t) h.ne[3]);
+@@ -2707,6 +2767,7 @@
+     memcpy(raw.data(), tensor->data, raw.size());
+     htp_repack_tensor_tiled(tensor, raw.data(), raw.size());
+     ggml_hexagon_tensor_set_flags(tensor, HTP_TENSOR_TILED);
++    ggml_hexagon_weight_written((ggml_hexagon_shared_buffer *) tensor->buffer->context, tensor);
+ }
+ 
+ static void ggml_hexagon_graph_repack(const ggml_cgraph * graph, ggml_hexagon_session * sess) {

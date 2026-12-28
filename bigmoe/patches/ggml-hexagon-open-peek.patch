@@ -1,0 +1,28 @@
+For a ggml-hexagon whose main thread retries failed dspqueue_peek() calls. DSP side, after ggml-hexagon-shutdown.patch. MIT, like ggml.
+No open source gives the value of QURT_ETIMEDOUT, so the open build cannot tell that code from a real error. It retries every code it
+does not know, 1 ms apart, until the session stops: giving up after 1000 in a row could end an idle session. NOT RUN ON A PHONE.
+
+--- a/src/ggml-hexagon/htp/main.c
++++ b/src/ggml-hexagon/htp/main.c
+@@ -1597,11 +1597,19 @@
+         if (err == 0) {
+             n_err = 0;
+             process_ops(ctx);
+-        } else if (err == AEE_EWOULDBLOCK || err == AEE_EEXPIRED || err == QURT_ETIMEDOUT) {
++        } else if (err == AEE_EWOULDBLOCK || err == AEE_EEXPIRED
++#ifndef YHX_OPEN
++                   || err == QURT_ETIMEDOUT
++#endif
++                  ) {
+             continue;
+         } else {
+             ++n_err;
+-            if (err == AEE_EBADSTATE || err == AEE_EBADITEM || err == AEE_EBADPARM || n_err > 1000) {
++            if (err == AEE_EBADSTATE || err == AEE_EBADITEM || err == AEE_EBADPARM
++#ifndef YHX_OPEN
++                || n_err > 1000
++#endif
++               ) {
+                 FARF(ERROR, "dspqueue_peek failed: 0x%08x (%u in a row), exiting", (unsigned) err, n_err);
+                 break;
+             }

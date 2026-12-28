@@ -1,0 +1,63 @@
+Host side, after ggml-hexagon-host-weights.patch. MIT, like ggml.
+GGML_HEXAGON_HTP_PREFIX gives the DSP library a file name of its own, for an app that already contains another libggml-htp-v81.so.
+GGML_HEXAGON_OPEN_DSP_LIB names the ready-made library: it is copied into the build folder and declared as HTP_PROJECTS and HTP_SKELS,
+without which BigMoeOnEdge's cmake/llama_targets.cmake stops. The default name stays libggml-htp-v<arch>.so.
+
+--- a/src/ggml-hexagon/CMakeLists.txt
++++ b/src/ggml-hexagon/CMakeLists.txt
+@@ -122,6 +122,20 @@
+ target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/htp ${CMAKE_CURRENT_BINARY_DIR})
+ if (GGML_HEXAGON_OPEN_HOST)
+     target_compile_definitions(${TARGET_NAME} PRIVATE YHX_OPEN_HOST=1)
++    set(GGML_HEXAGON_HTP_PREFIX "libggml-htp-" CACHE STRING "ggml-hexagon: file name of the DSP library before v<arch>.so")
++    target_compile_definitions(${TARGET_NAME} PRIVATE GGML_HEXAGON_HTP_PREFIX="${GGML_HEXAGON_HTP_PREFIX}")
++    set(GGML_HEXAGON_OPEN_DSP_LIB "" CACHE FILEPATH "ggml-hexagon: the DSP library built by Bestagon's build-dsp.sh from the same sources")
++    if (GGML_HEXAGON_OPEN_DSP_LIB)
++        # the names BigMoeOnEdge's cmake/llama_targets.cmake reads
++        get_filename_component(_lib "${GGML_HEXAGON_OPEN_DSP_LIB}" NAME)
++        string(FIND "${_lib}" "${GGML_HEXAGON_HTP_PREFIX}v" _at)
++        if (NOT EXISTS "${GGML_HEXAGON_OPEN_DSP_LIB}" OR NOT _at EQUAL 0)
++            message(FATAL_ERROR "GGML_HEXAGON_OPEN_DSP_LIB must be an existing ${GGML_HEXAGON_HTP_PREFIX}v<arch>.so: ${GGML_HEXAGON_OPEN_DSP_LIB}")
++        endif()
++        set(HTP_PROJECTS htp-open)
++        set(HTP_SKELS "${CMAKE_CURRENT_BINARY_DIR}/${_lib}")
++        add_custom_target(htp-open COMMAND ${CMAKE_COMMAND} -E copy_if_different "${GGML_HEXAGON_OPEN_DSP_LIB}" "${HTP_SKELS}")
++    endif()
+     target_link_libraries(${TARGET_NAME} PRIVATE dl)
+     if (CMAKE_SYSTEM_NAME MATCHES Android)
+         target_link_libraries(${TARGET_NAME} PRIVATE log)
+--- a/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -2432,7 +2432,7 @@
+     }
+ 
+     auto open_session = [&](const std::string & prefix, std::string & uri_out) -> int {
+-        const std::string htp_uri = prefix + "libggml-htp-v" + std::to_string(opt_arch) +
++        const std::string htp_uri = prefix + GGML_HEXAGON_HTP_PREFIX "v" + std::to_string(opt_arch) +
+                                     ".so?htp_iface_skel_handle_invoke&_modver=1.0";
+ 
+         std::vector<char> session_uri(htp_uri.size() + 256);
+--- a/src/ggml-hexagon/htp-drv.cpp
++++ b/src/ggml-hexagon/htp-drv.cpp
+@@ -626,7 +626,7 @@
+                     break;
+                 }
+                 const std::string fn = entry.path().filename().string();
+-                if (fn.rfind("libggml-htp-", 0) == 0) {
++                if (fn.rfind(GGML_HEXAGON_HTP_PREFIX, 0) == 0) {
+                     found = true;
+                     break;
+                 }
+--- a/src/ggml-hexagon/htp-drv.h
++++ b/src/ggml-hexagon/htp-drv.h
+@@ -8,6 +8,10 @@
+ #    pragma clang diagnostic ignored "-Wignored-attributes"
+ #endif
+ 
++#ifndef GGML_HEXAGON_HTP_PREFIX
++#define GGML_HEXAGON_HTP_PREFIX "libggml-htp-" // file name of the DSP library before its "v81.so"
++#endif
++
+ #include <AEEStdErr.h>
+ #ifdef YHX_OPEN_HOST
+ #include <stdint.h>

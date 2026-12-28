@@ -25,6 +25,8 @@
 #   GGML_DIR          ggml with ggml-hexagon (default: third_party/yue2.cpp/ggml, the pinned submodule). Only read.
 #   EXTRA_PATCHES     the user's own ggml patches, applied first; space-separated (default: third_party/patches/ggml-hexagon-sin.patch,
 #                     YuE2's sine operation; empty = none). The host must be built with the same ones: COMPATIBILITY.md
+#   LATE_PATCHES      patches for another ggml, applied after ours; LIB_PREFIX  the library's file name instead of libggml-htp-
+#   RUNTIME           an archive with LLVM's runtime functions instead of the release toolchain's (bigmoe/build-runtime.sh)
 #   DEPS              1 = also write obj/*.d, the headers each file read (host-test/run_isolation_test.sh)
 # Our patches: patches/dsp.list. Shim headers and the vendored fastrpc headers: here. No Hexagon SDK file is read.
 # Writes libggml-htp-<arch>.so, manifest.json (what it was built from) and SHA256SUMS to OUT.
@@ -57,7 +59,7 @@ echo "build-dsp: ARCH=$ARCH cache maintenance $SYNC_EXP${DIAG:+, DIAGNOSTIC}${FA
 CC="$HEX_LLVM/bin/clang"
 LD="$HEX_LLVM/bin/ld.lld"
 SYSINC="$HEX_LLVM_RELEASE/target/picolibc/hexagon-unknown-h2-elf/include"
-RT="$HEX_LLVM_RELEASE/lib/clang/23/lib/hexagon-unknown-linux-musl/libclang_rt.builtins.a"
+RT="${RUNTIME:-$HEX_LLVM_RELEASE/lib/clang/23/lib/hexagon-unknown-linux-musl/libclang_rt.builtins.a}"
 for f in "$CC" "$LD" "$SYSINC/string.h" "$RT"; do [ -e "$f" ] || { echo "missing $f" >&2; exit 1; }; done
 . "$HERE/toolchain.env"
 # Without the patch LLVM compiles some weight conversions wrongly, and nothing would show it.
@@ -65,7 +67,7 @@ LLVM_PATCH_SHA256=$(tr -d '\r' < "$HERE/$LLVM_PATCH" | sha256sum | cut -d' ' -f1
 [ "$(cat "$HEX_LLVM/bestagon-patch.sha256" 2>/dev/null)" = "$LLVM_PATCH_SHA256" ] || { echo "HEX_LLVM was not built with $LLVM_PATCH: run build-llvm.sh again" >&2; exit 1; }
 GGML=${GGML_DIR:-$REPO/third_party/yue2.cpp/ggml}
 [ -f "$GGML/src/ggml-hexagon/htp/main.c" ] || { echo "no ggml-hexagon in $GGML (submodule not checked out, or set GGML_DIR)" >&2; exit 1; }
-PATCHES="${EXTRA_PATCHES-$REPO/third_party/patches/ggml-hexagon-sin.patch} $(sh "$HERE/patches/list.sh" dsp ${TD_TRACE:+td_trace} ${SYNC_ON:+sync} ${DIAG:+diag})"
+PATCHES="${EXTRA_PATCHES-$REPO/third_party/patches/ggml-hexagon-sin.patch} $(sh "$HERE/patches/list.sh" dsp ${TD_TRACE:+td_trace} ${SYNC_ON:+sync} ${DIAG:+diag}) ${LATE_PATCHES:-}"
 
 rm -rf "$OUT" && mkdir -p "$OUT/obj" "$OUT/ggml"
 cp -R "$GGML/include" "$GGML/src" "$OUT/ggml/"
@@ -86,7 +88,7 @@ for src in "$HTP"/*.c "$HERE/shim/htp_iface_skel_open.c" "$HERE/shim/yhx_open.c"
     [ "${COPY_EXP:-}" != rows ] || case " $COPY_FILES " in *" $(basename "$src") "*) X=$COPY_FLAGS ;; esac
     $CC $CFLAGS $X $INC ${DEPS:+-MD -MF "$OUT/obj/$(basename "$src").d"} -c "$src" -o "$OUT/obj/$(basename "$src").o"
 done
-LIB="libggml-htp-$ARCH.so"
+LIB="${LIB_PREFIX:-libggml-htp-}$ARCH.so"
 # 4 KiB-aligned segments without a RELRO split, as the user-PD loader expects (see lightforge-hvx).
 $LD -shared -soname "$LIB" --hash-style=sysv -z max-page-size=4096 -z norelro --no-rosegment \
     -z separate-loadable-segments --gc-sections --exclude-libs ALL --build-id=none \
