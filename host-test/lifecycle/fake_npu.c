@@ -25,14 +25,17 @@ static struct { void *p; int maps; size_t n; } mem[N];
 static struct queue { struct dspqueue_buffer b[64]; struct htp_opbatch_rsp r[64]; unsigned w, rd; } *last;
 #define LOCKED(x) do { pthread_mutex_lock(&mtx); x; pthread_mutex_unlock(&mtx); } while (0)
 
+EXPORT long long npu_low = 1ll << 62; // the least that was ever free
 EXPORT void npu_meminfo(void) { // the memory of the phone, as the backend reads it
     if (!npu_mem_total) return;
     long long a = npu_mem_avail;
     for (int i = 0; i < N; i++) if (mem[i].p) a -= (long long) mem[i].n;
+    if (a < npu_low) npu_low = a;
     FILE *f = fopen("meminfo.new", "w"); if (!f) abort();
     fprintf(f, "MemTotal: %14lld kB\nMemFree:  1 kB\nMemAvailable: %10lld kB\n", npu_mem_total / 1024, (a > 0 ? a : 0) / 1024);
     fclose(f); if (rename("meminfo.new", "meminfo")) abort();
 }
+EXPORT void npu_give(long long n) { LOCKED(npu_mem_avail += n; npu_meminfo()); } // Android closes an app, or another app takes memory (n < 0)
 EXPORT void *rpcmem_alloc2(int heap, uint32_t fl, size_t n) {
     (void) heap; (void) fl;
     void *p = NULL;

@@ -97,7 +97,10 @@ In `bigmoe/`; use and limits are in the README. The library has run on one phone
 
 ### Later phone results (27 December, reported, one SM8850 phone)
 
-- Library `16c292305a15…` with server `c041edf3baa3…`: a Qwen3.5 4B Q4_0 passes the engine's check (94%, KL mean 0.011). **Not repeatable:** ten readings of one 2,882-token prompt gave two texts; six equal the CPU's. Cause unknown.
+- Library `16c292305a15…` with server `c041edf3baa3…`: a Qwen3.5 4B Q4_0 passes the engine's check (94%, KL mean 0.011). **Not repeatable:** ten readings of one 2,882-token prompt gave two texts; six equal the CPU's.
+- **Cause found, and confirmed on the phone with Qwen3.6-35B-A3B (Q4_K_M):** with a Q8_0 KV cache ggml's default attention (`GGML_HEXAGON_FA_SELECT=3`, 8-bit HMX) scales V by the maximum over all rows of a block, masked ones included. The engine does not erase the KV between requests, so old text changes the rounding of new text. Fresh processes: 10 of 10 equal. One process: 3 texts in 10 readings. With `GGML_HEXAGON_FA_SELECT=2`: 6 of 6 equal, and equal to the CPU's 40 tokens.
+- The same model passes the engine's check with 87% (KL mean 0.020) by default and 97% (0.005) with `GGML_HEXAGON_MM_SELECT=2`, with or without `FA_SELECT=2`. No clear cost in speed. Use both for this model.
+- **Decided (27 December): keep the setting, build no fix for now.** Possible lasting fixes: leave masked rows out of the scale (a new library), or erase the KV between requests (time and memory).
 - `test-backend-ops`, all operations, without the transform: 20,618 passed, 41 failed. SOFTPLUS fails steadily (`log(1+exp(x))` loses small values); GATED_DELTA_NET is sometimes over its limit, with new random input each run.
 - The Gemma model stays at 71% with `MM_SELECT=2 OPLOWER=0` and `MM_SELECT=1 OPLOWER=0`. Closed.
 
@@ -115,6 +118,22 @@ The faults the review found, one commit per subject, each with a test in `host-t
 - **Mappings on the DSP side** (`ggml-hexagon-dsp-mmap-cleanup.patch`): stopping a session left mapped what the host had not unmapped. **All 16 hashes are new and none has run on a phone**; v81 default `19f8a3e56934573645ffde4b21ef025fd061e5b8f2c283862f3fed743207c02f`. `MMAP_CLEANUP=0` still gives `dc24ce65…`, the library that ran. The BigMoeOnEdge build uses `MMAP_CLEANUP=0`, so its library stays the same and keeps this leak.
 - **Detaching and reattaching a buffer** (`ggml-hexagon-host-detach.patch`, the last commit, can be left out): a handle works once, a failed session start loses nothing, weights are refused, and the memory's address stays the same. Whether a phone's driver accepts mapping the same memory in a new session is unknown.
 - Checked in WSL on 27 December, with all four parts: 16 of 16 hashes, isolation, host, stop, lifecycle, sync model, `coh2`, and the host file compiles for Android. Not run on GitHub.
+
+### Suspendable BigMoE engine: reviewed on 28 December (PC only)
+
+A private experiment saves a chat to a file, closes the engine and restores it. Verdict: take after changes; not merged. On the PC with a real Qwen3.5 4B the restored chat equals the uninterrupted one in all 768 tokens and log-probability bits. On the phone this is not proven, and it needs `GGML_HEXAGON_FA_SELECT=2`. Main faults: a stopped answer is missing from the file while the save reports success, free file paths, left-over temporary files with chat content. The review is private, in `.local/bigmoe-suspend`.
+
+Version 4 checked the same day (PC only): the four main faults are solved on the engine side, and a chat of 12,448 tokens also continues exactly. Verdict: ready to be built into the app switched off, not for a release. The phone test must be repeated with visible answers; its answers were empty text. Open: after a failed restore the server refuses saves until a good restore or a new load. Not merged.
+
+### NPU memory limit and window: on the local branch `npu-memory-limit`, tested on the PC only (28 December)
+
+- **Limit:** refused at once is only what the phone can never hold (all memory less a quarter for Android, at least 2 GiB). What is merely not free now is waited for: small pieces make Android close background apps, and it ends before less than a twentieth of the memory is free or when nothing comes back for 10 seconds. A tenth stays free afterwards. All shares are estimates. Callers can only make it stricter.
+- **Questions for programs:** `ggml_backend_hexagon_memory_fits` (no, now, after closing apps) and `_memory_state` (figures and the reason of the last refusal).
+- **Window** (what one session can have mapped at a time, 3,200 MiB assumed): only a warning, not a limit for the sum. As a limit it would refuse setups that have run: Qwen3.5 4B Q4_0 wholly on the NPU holds 3,626 MiB with `DMA64=0`, and YuE2's command-line program at full context has 5,376 MB of KV. That is its worst case; the app sizes the cache to the song.
+- **Measuring** the window on the device, within the memory limit and with a time limit; the result is a line of text that a program keeps and hands in again (`GGML_HEXAGON_VMEM_RECORD`). `GGML_HEXAGON_VMEM` can no longer raise the window.
+- BigMoE server: becomes `e5ef3379…` (built twice, same result), with `GET /api/npu-memory` and `--measure-npu-window`. No DSP library changes.
+- All desktop tests pass. No phone test; the check is prepared in `.local/memory-limit`. Not merged into `main`, not pushed.
+- Later, only if asked: when the window is full, the DSP drops every mapping that the batch does not use. Keeping a fixed part mapped could save time for large models. First measure on a phone what a mapping costs.
 
 ## Not done
 

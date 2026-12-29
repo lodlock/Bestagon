@@ -1,6 +1,8 @@
-One limit for all NPU memory: what the phone can still give (MemAvailable), less a reserve. Checked before the driver is asked.
+One limit for all NPU memory. Refused at once: what the phone can never hold. What is only not free now waits for Android to close background apps,
+and is given up before the phone runs short. Checked before the driver is asked.
 MIT, like ggml. Apply after ggml-hexagon-host-mm-defaults.patch. New through ggml_backend_reg_get_proc_address(): ggml_backend_hexagon_memory_fits
-and for the window of one session, which only warns: _window, _measure_window, _use_window_record (declarations: in the code below). A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's log.
+and _memory_state, and for the window of one session, which only warns: _measure_window, _use_window_record (declarations: in the code below).
+A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's log.
 
 --- a/src/ggml-hexagon/ggml-hexagon.cpp
 +++ b/src/ggml-hexagon/ggml-hexagon.cpp
@@ -83,36 +85,53 @@ and for the window of one session, which only warns: _window, _measure_window, _
  };
  
  struct ggml_backend_hexagon_buffer_type_context {
-@@ -439,6 +478,76 @@
+@@ -439,6 +478,168 @@
      std::string                           name;
  };
  
 +// ** memory limit
 +
-+// All NPU memory of this process is taken in ggml_hexagon_rpcmem_block, and every request passes ggml_hexagon_mem_check first.
-+// The NPU has no memory of its own: it uses the phone's. So the limit is what Android could still give (MemAvailable, read at each
-+// request) less a reserve for Android and the other apps. The driver has no question for what the chip can map; that window limits
-+// one buffer and one batch, not the sum, see below. GGML_HEXAGON_MBUF (third value) can only lower the limit and GGML_HEXAGON_MEM_RESERVE only raise the reserve.
++// All NPU memory of this process is taken in ggml_hexagon_rpcmem_block, and every request passes ggml_hexagon_mem_take first.
++// The NPU has no memory of its own: it uses the phone's. A request is refused at once only if the phone can never hold it. If it is
++// merely not free now, Android gets time to close background apps, and the request is given up before the phone runs short.
++// GGML_HEXAGON_MBUF (third value) can only lower the total and GGML_HEXAGON_MEM_RESERVE only raise what is kept free.
++// The window of the NPU limits one buffer and one batch, not the sum, see below.
 +
 +#ifndef GGML_HEXAGON_MEMINFO // another file only in the tests; not changeable at run time
 +#define GGML_HEXAGON_MEMINFO "/proc/meminfo"
 +#endif
 +
-+size_t opt_mem_reserve = 0; // a larger reserve than ggml_hexagon_mem_read's, 0 = none
++#ifndef GGML_HEXAGON_MEM_WAIT_MS // how long nothing may come back before a request is given up; shorter only in the tests
++#define GGML_HEXAGON_MEM_WAIT_MS 10000
++#endif
 +
-+static std::mutex & g_hex_mem_mutex = *new std::mutex; // never destroyed: buffers may be freed while the process ends
-+static size_t       g_hex_mem_used  = 0;               // real size of everything held, detached buffers included
++size_t opt_mem_reserve = 0; // more to keep free than ggml_hexagon_mem_read says, 0 = none
++
++static std::mutex & g_hex_take_mutex = *new std::mutex; // one request at a time; never destroyed: buffers may be freed while the process ends
++static std::mutex & g_hex_mem_mutex  = *new std::mutex; // the two below, never held for long
++static size_t       g_hex_mem_used   = 0;               // real size of everything held, detached buffers included
++static struct { int why; size_t size; } g_hex_refused;  // the last refusal
++
++enum ggml_hexagon_refusal { HEX_PHONE_TOO_SMALL = 1, HEX_NOT_BACK, HEX_CRITICAL, HEX_SET_LIMIT, HEX_DRIVER, HEX_UNKNOWN, HEX_BUFFER_TOO_LARGE };
++static const char * const HEX_REFUSAL[] = { "", "this phone cannot hold it", "Android did not free enough memory in time", "the phone came close to running out of memory",
++    "above the total that was set", "the driver refused", "the phone's memory cannot be read", "one buffer must stay below 2 GiB" };
 +
 +struct ggml_hexagon_mem_state {
-+    size_t used    = 0;
-+    size_t allowed = 0; // in total, what is used included; 0 if the phone's memory cannot be read
-+    size_t left() const { return allowed > used ? allowed - used : 0; }
++    size_t used     = 0;
++    size_t avail    = 0; // free at this moment, by Android's count
++    size_t reserve  = 0; // stays free after every request
++    size_t critical = 0; // while Android is given time, never below this
++    size_t phone    = 0; // the most this phone can hold for the NPU, used included; 0 if its memory cannot be read
++    size_t most     = 0; // the same, or less if a lower total was set
++    size_t now() const { return std::min(most, used + (avail > reserve ? avail - reserve : 0)); } // in total, without waiting
 +};
 +
-+// The caller holds g_hex_mem_mutex.
 +static ggml_hexagon_mem_state ggml_hexagon_mem_read() {
 +    ggml_hexagon_mem_state st;
-+    st.used = g_hex_mem_used;
++    {
++        std::lock_guard<std::mutex> lock(g_hex_mem_mutex);
++        st.used = g_hex_mem_used;
++    }
 +
 +    unsigned long long total = 0, avail = 0, v = 0;
 +    bool               has_total = false, has_avail = false;
@@ -128,12 +147,15 @@ and for the window of one session, which only warns: _window, _measure_window, _
 +        return st;
 +    }
 +
-+    const unsigned long long reserve = std::max({ 1024ull * 1024 * 1024, total / 10, (unsigned long long) opt_mem_reserve });
-+    const unsigned long long most    = std::min(total, avail + st.used);
-+    st.allowed = most > reserve ? (size_t) (most - reserve) : 0;
-+    if (opt_mbuf_total) {
-+        st.allowed = std::min(st.allowed, opt_mbuf_total);
-+    }
++    // Estimates, not measurements: Android itself needs a quarter of the memory, a tenth stays free, and a twentieth is critical.
++    const unsigned long long GiB = 1024ull * 1024 * 1024;
++    const unsigned long long critical = std::max({ GiB / 2, total / 20, (unsigned long long) opt_mem_reserve });
++    const unsigned long long system   = std::max({ 2 * GiB, total / 4, critical });
++    st.avail    = avail;
++    st.critical = critical;
++    st.reserve  = std::max({ GiB, total / 10, critical });
++    st.phone    = total > system ? total - system : 0;
++    st.most     = opt_mbuf_total ? std::min(st.phone, opt_mbuf_total) : st.phone;
 +    return st;
 +}
 +
@@ -148,36 +170,116 @@ and for the window of one session, which only warns: _window, _measure_window, _
 +    return (((size + 4095) & ~(size_t) 4095) + 4096 + align - 1) & ~(align - 1);
 +}
 +
-+// Throws unless size more bytes may be taken. The caller holds g_hex_mem_mutex.
++[[noreturn]] static void ggml_hexagon_refuse(int why, size_t size) {
++    const ggml_hexagon_mem_state st = ggml_hexagon_mem_read();
++    {
++        std::lock_guard<std::mutex> lock(g_hex_mem_mutex);
++        g_hex_refused = { why, size };
++    }
++    throw std::runtime_error("NPU memory limit: requested " + std::to_string(size) + " bytes, used " + std::to_string(st.used) + ", fits now in total " +
++                             std::to_string(st.now()) + ", at most in total " + std::to_string(st.most) + ": " + HEX_REFUSAL[why]);
++}
++
++// Refuses what can never be held, whatever Android closes.
 +static void ggml_hexagon_mem_check(size_t size) {
 +    const ggml_hexagon_mem_state st = ggml_hexagon_mem_read();
-+    if (size > st.left()) {
-+        throw std::runtime_error("NPU memory limit: requested " + std::to_string(size) + " bytes, used " + std::to_string(st.used) +
-+                                 ", allowed " + std::to_string(st.allowed) + (st.allowed ? "" : " (nothing to spare, or /proc/meminfo unreadable)"));
++    if (!st.phone) {
++        ggml_hexagon_refuse(HEX_UNKNOWN, size);
 +    }
++    if (st.used > st.most || size > st.most - st.used) {
++        ggml_hexagon_refuse(st.used > st.phone || size > st.phone - st.used ? HEX_PHONE_TOO_SMALL : HEX_SET_LIMIT, size);
++    }
++}
++
++// Returns when size bytes can be taken and the reserve still stays free, otherwise throws. The caller holds g_hex_take_mutex.
++// The driver takes a buffer at once, too fast for Android to react, and Android closes apps only when memory gets short. So where room is
++// missing, small pieces are taken first and given back just before the buffer: they cause the shortage slowly, and it can be stopped.
++static void ggml_hexagon_mem_take(size_t size, bool make_room) {
++    ggml_hexagon_mem_check(size);
++
++    using clock = std::chrono::steady_clock;
++    const size_t piece = 64ull * 1024 * 1024;
++    const auto   wait  = std::chrono::milliseconds(GGML_HEXAGON_MEM_WAIT_MS);
++    const auto   start = clock::now();
++    auto         gain  = start; // when memory last came back
++
++    struct pieces {
++        std::vector<void *> v;
++        ~pieces() { for (void * p : v) rpcmem_free(p); }
++    } held;
++    size_t best = 0;
++    int    why  = 0;
++    while (true) {
++        const ggml_hexagon_mem_state st = ggml_hexagon_mem_read();
++        const size_t taken = held.v.size() * piece;
++        const size_t room  = st.avail + taken; // the pieces are given back before the buffer is taken
++        if (st.phone && room >= st.reserve && room - st.reserve >= size) {
++            return;
++        }
++        const auto now = clock::now();
++        if (best == 0) {
++            if (!make_room) {
++                why = HEX_NOT_BACK;
++                break;
++            }
++            GGML_LOG_INFO("ggml-hex: %zu bytes wanted, %zu free: waiting for Android to make room\n", size, st.avail);
++            best = room + 1;
++        } else if (room > best + piece / 4) {
++            best = room;
++            gain = now;
++        }
++        if (!st.phone) {
++            why = HEX_UNKNOWN;
++        } else if (st.avail < st.critical) {
++            why = HEX_CRITICAL;
++        } else if (now - gain > wait || now - start > 6 * wait) {
++            why = HEX_NOT_BACK;
++        }
++        if (why) break;
++        if (taken < size && st.avail - st.critical >= piece) {
++            void * p = rpcmem_alloc2(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, piece);
++            if (!p) {
++                why = HEX_DRIVER;
++                break;
++            }
++            held.v.push_back(p);
++        }
++        std::this_thread::sleep_for(std::chrono::milliseconds(20));
++    }
++    for (void * p : held.v) rpcmem_free(p);
++    held.v.clear();
++    ggml_hexagon_refuse(why, size);
 +}
 +
  struct ggml_hexagon_rpcmem_block {
      uint8_t * base = nullptr;
      int       fd   = -1;
-@@ -487,6 +596,13 @@
+@@ -486,10 +687,18 @@
+ 
      std::unordered_set<ggml_hexagon_session *> clones;
  
-     ggml_hexagon_rpcmem_block(size_t size) {
+-    ggml_hexagon_rpcmem_block(size_t size) {
++    // make_room = false: only what is free now
++    ggml_hexagon_rpcmem_block(size_t size, bool make_room = true) {
 +        // HAP_mmap takes the length as a signed 32-bit number
 +        if (size >= HTP_MMAP_MAX_VMEM) {
-+            throw std::runtime_error("NPU memory limit: requested " + std::to_string(size) + " bytes in one buffer, allowed below " + std::to_string(HTP_MMAP_MAX_VMEM));
++            ggml_hexagon_refuse(HEX_BUFFER_TOO_LARGE, size);
 +        }
 +        // held until the memory is taken, so that the next request sees it gone
-+        std::lock_guard<std::mutex> lock(g_hex_mem_mutex);
-+        ggml_hexagon_mem_check(size);
++        std::lock_guard<std::mutex> lock(g_hex_take_mutex);
++        ggml_hexagon_mem_take(size, make_room);
          base = (uint8_t *) rpcmem_alloc2(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, size);
          if (!base) {
-             throw std::runtime_error("ggml-hex: rpcmem_alloc failed");
-@@ -497,11 +613,14 @@
+-            throw std::runtime_error("ggml-hex: rpcmem_alloc failed");
++            ggml_hexagon_refuse(HEX_DRIVER, size);
+         }
+         fd = rpcmem_to_fd(base);
+         if (fd < 0) {
+@@ -497,11 +706,15 @@
              throw std::runtime_error("ggml-hex: rpcmem_to_fd failed");
          }
          this->size = size;
++        std::lock_guard<std::mutex> count(g_hex_mem_mutex);
 +        g_hex_mem_used += size;
      }
  
@@ -189,7 +291,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
          }
      }
  };
-@@ -512,6 +631,7 @@
+@@ -512,6 +725,7 @@
      bool     mapped;
      bool     pinned;
      bool     extended;
@@ -197,7 +299,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
  
      const char * c_name() const { return sess->c_name(); }
      uint8_t *    base()   const { return mem ? mem->base : nullptr; }
-@@ -578,11 +698,22 @@
+@@ -578,11 +792,22 @@
                      (void *) base(), this->size(), fd(), (int) pinned);
          if (this->pinned) {
              mmap();
@@ -220,7 +322,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
          // The memory is freed when the shared_ptr refcount drops to 0.
          HEX_VERBOSE("ggml-hex: %s release ref on buffer: base %p size %zu fd %d\n", sess->c_name(),
                      (void *) base(), size(), fd());
-@@ -595,15 +726,7 @@
+@@ -595,15 +820,7 @@
          this->pinned   = pinned;
          this->extended = false;
  
@@ -237,7 +339,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
      }
  
      // Clone constructor for cross-session mapping
-@@ -1042,7 +1165,10 @@
+@@ -1042,7 +1259,10 @@
  static ggml_backend_buffer_t ggml_backend_hexagon_buffer_type_alloc_buffer(
              ggml_backend_buffer_type_t buffer_type, size_t size) {
      auto dev_ctx = static_cast<ggml_backend_hexagon_buffer_type_context *>(buffer_type->context)->dev_ctx;
@@ -249,7 +351,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
      if (size > sess->max_vmem) {
          GGML_LOG_ERROR("ggml-hex: %s buffer size %zu exceeds max_vmem %zu\n",
                         dev_ctx->c_name(), size, sess->max_vmem);
-@@ -1060,7 +1186,10 @@
+@@ -1060,7 +1280,10 @@
  static ggml_backend_buffer_t ggml_backend_hexagon_host_buffer_type_alloc_buffer(
              ggml_backend_buffer_type_t buffer_type, size_t size) {
      auto dev_ctx = static_cast<ggml_backend_hexagon_buffer_type_context *>(buffer_type->context)->dev_ctx;
@@ -261,18 +363,17 @@ and for the window of one session, which only warns: _window, _measure_window, _
      if (size > sess->max_vmem) {
          GGML_LOG_ERROR("ggml-hex: %s host buffer size %zu exceeds max_vmem %zu\n",
                         dev_ctx->c_name(), size, sess->max_vmem);
-@@ -1254,6 +1383,20 @@
+@@ -1254,6 +1477,19 @@
          ggml_backend_buffer_type_t buft, struct ggml_tensor ** tensors, int n_tensors) {
      const ggml_backend_hexagon_alloc_buffer_n_plan_t plan = ggml_backend_hexagon_alloc_buffer_n_plan(buft, tensors, n_tensors);
  
-+    // All of them or none: a model that does not fit is refused before its first buffer
++    // All of them or none: a model that this phone can never hold is refused before its first buffer
 +    size_t real = 0;
 +    for (const auto & item : plan) {
 +        const size_t n = ggml_hexagon_real_size(item.size, false);
 +        real = n > SIZE_MAX - real ? SIZE_MAX : real + n;
 +    }
 +    try {
-+        std::lock_guard<std::mutex> lock(g_hex_mem_mutex);
 +        ggml_hexagon_mem_check(real);
 +    } catch (const std::exception & exc) {
 +        GGML_LOG_ERROR("ggml-hex: %s cannot take %zu buffers: %s\n", ggml_backend_buft_name(buft), plan.size(), exc.what());
@@ -282,7 +383,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
      std::vector<ggml_backend_buffer_t> buffers;
      buffers.reserve(plan.size());
  
-@@ -2348,33 +2491,157 @@
+@@ -2348,33 +2584,157 @@
      }
  }
  
@@ -309,7 +410,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
 +    g_hex_vmem_measured = measured;
 +}
 +
-+// Maps pieces until the driver refuses one, and gives everything back. Every piece passes the memory limit first, so on a phone with
++// Maps pieces until the driver refuses one, and gives everything back. Only free memory is used, no app is closed for it, so on a phone with
 +// little memory this ends early and without a value: that would be the phone's limit and not the NPU's.
 +static void ggml_hexagon_measure(int domain_id, ggml_hexagon_measurement & m) {
 +    std::vector<std::unique_ptr<ggml_hexagon_rpcmem_block>> held;
@@ -318,8 +419,8 @@ and for the window of one session, which only warns: _window, _measure_window, _
 +    m.code = 0;
 +    size_t free_at_start; // also kept, in case the phone's figure follows late
 +    {
-+        std::lock_guard<std::mutex> lock(g_hex_mem_mutex);
-+        free_at_start = ggml_hexagon_mem_read().left();
++        const ggml_hexagon_mem_state st = ggml_hexagon_mem_read();
++        free_at_start = st.now() > st.used ? st.now() - st.used : 0;
 +    }
 +    while (total + HEX_WINDOW_STEP <= HEX_WINDOW_MAX + HEX_WINDOW_STEP) {
 +        if (std::chrono::steady_clock::now() >= m.until) {
@@ -335,7 +436,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
 +            if (total + piece > free_at_start) {
 +                throw std::runtime_error("only " + std::to_string(free_at_start) + " bytes may be used");
 +            }
-+            b = std::make_unique<ggml_hexagon_rpcmem_block>(piece);
++            b = std::make_unique<ggml_hexagon_rpcmem_block>(piece, false);
 +        } catch (const std::exception & exc) {
 +            m.code = 1;
 +            m.why  = std::string("not enough phone memory to measure: ") + exc.what();
@@ -461,7 +562,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
  }
  
  void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) noexcept(false) {
-@@ -2623,9 +2890,20 @@
+@@ -2623,9 +2983,20 @@
          this->mdev_fence_slot = this->alloc_fence(this->mdev.count);
      }
  
@@ -485,7 +586,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
      }
      const size_t shm_size = this->shm_buf->size();
      this->max_vmem = (opt_vmem > shm_size) ? (opt_vmem - shm_size) : opt_vmem;
-@@ -3177,7 +3455,10 @@
+@@ -3177,7 +3548,10 @@
  
  static ggml_backend_event_t ggml_backend_hexagon_device_event_new(ggml_backend_dev_t dev) {
      auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(dev->context);
@@ -497,7 +598,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
  
      ggml_hexagon_event * hex_event = new ggml_hexagon_event();
      hex_event->fence_sess   = sess;
-@@ -3353,7 +3634,10 @@
+@@ -3353,7 +3727,10 @@
  
  static ggml_backend_t ggml_backend_hexagon_device_init(ggml_backend_dev_t dev, const char * params) {
      auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(dev->context);
@@ -509,26 +610,25 @@ and for the window of one session, which only warns: _window, _measure_window, _
  
      return new ggml_backend{
          /* .guid      = */ ggml_backend_hexagon_guid(),
-@@ -3378,8 +3662,16 @@
+@@ -3378,8 +3755,15 @@
  }
  
  static void ggml_backend_hexagon_device_get_memory(ggml_backend_dev_t dev, size_t * free, size_t * total) {
 -    *free  = opt_mbuf_total;
 -    *total = opt_mbuf_total;
 +    // 0 = not stated, as before. It is the CPU's memory too: with real figures ggml's automatic placement would count it twice.
-+    // Ask ggml_backend_hexagon_memory_fits instead.
++    // Ask ggml_backend_hexagon_memory_state instead.
 +    *free  = 0;
 +    *total = 0;
 +    if (opt_mbuf_total) {
-+        std::lock_guard<std::mutex> lock(g_hex_mem_mutex);
 +        const ggml_hexagon_mem_state st = ggml_hexagon_mem_read();
-+        *free  = st.left();
-+        *total = st.allowed;
++        *free  = st.now() > st.used ? st.now() - st.used : 0;
++        *total = st.most;
 +    }
  
      GGML_UNUSED(dev);
  }
-@@ -3423,7 +3715,13 @@
+@@ -3423,7 +3807,13 @@
  // Support must depend only on static tensor properties (shape, type, strides).
  static bool ggml_backend_hexagon_device_supports_op(ggml_backend_dev_t dev, const struct ggml_tensor * op) {
      auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(dev->context);
@@ -543,30 +643,35 @@ and for the window of one session, which only warns: _window, _measure_window, _
  
      // reject ops that match the filter
      if (opt_opfilter && std::regex_match(ggml_op_desc(op), *opt_opfilter)) {
-@@ -3676,8 +3974,117 @@
+@@ -3676,8 +4066,122 @@
  
  static int ggml_backend_hexagon_shutdown(void);
  
-+// Whether size more bytes, in n_buffers buffers, may be taken now: 0 = no, 1 = yes, 2 = yes, but one session would then hold more than
-+// its window: possible, may be much slower. Takes nothing and starts no session. n_buffers adds the most
-+// that rounding can cost; 0 if size is already the real size. allowed (in total) and used may be NULL. The answer holds for this moment.
-+static int ggml_backend_hexagon_memory_fits(size_t size, size_t n_buffers, size_t * allowed, size_t * used) {
-+    std::lock_guard<std::mutex> lock(g_hex_mem_mutex);
++// All figures in bytes and in total, used included. window is for one session: more than that is possible and may be much slower.
++struct ggml_backend_hexagon_memory {
++    size_t used;
++    size_t now;             // fits without waiting
++    size_t most;            // the most this phone can hold after background apps are closed, or the lower total that was set
++    size_t window;
++    size_t refused_size;    // the last refusal: 0 = none
++    int    refused_why;     // 1 phone too small, 2 not freed in time, 3 critical level, 4 above the total that was set, 5 driver, 6 memory unknown, 7 buffer of 2 GiB or more
++    int    window_measured; // 0 = assumed
++};
++
++// Takes nothing and starts no session. The figures hold for this moment.
++static void ggml_backend_hexagon_memory_state(ggml_backend_hexagon_memory * out) {
 +    const ggml_hexagon_mem_state st = ggml_hexagon_mem_read();
-+    if (allowed) *allowed = st.allowed;
-+    if (used)    *used    = st.used;
-+    const size_t extra = ggml_hexagon_real_align(false) + 4095;
-+    if (size > st.left() || n_buffers > (st.left() - size) / extra) {
-+        return 0;
-+    }
-+    const size_t window = opt_vmem ? opt_vmem : ggml_hexagon_assumed_vmem();
-+    return opt_dma64 || st.used + size + n_buffers * extra <= window ? 1 : 2;
++    std::lock_guard<std::mutex> lock(g_hex_mem_mutex);
++    *out = { st.used, st.now(), st.most, opt_vmem ? opt_vmem : ggml_hexagon_assumed_vmem(), g_hex_refused.size, g_hex_refused.why, opt_vmem && g_hex_vmem_measured };
 +}
 +
-+// The window of one session in bytes. *measured: 1 if measured on this device, 0 if assumed.
-+static size_t ggml_backend_hexagon_window(int * measured) {
-+    if (measured) *measured = opt_vmem && g_hex_vmem_measured;
-+    return opt_vmem ? opt_vmem : ggml_hexagon_assumed_vmem();
++// May size more bytes, in n_buffers buffers, be taken? 0 = never on this phone, or above the total that was set, 1 = now, 2 = only if Android
++// closes background apps; the load waits for that and can still fail. n_buffers adds the most that rounding can cost, 0 if size is the real size.
++static int ggml_backend_hexagon_memory_fits(size_t size, size_t n_buffers) {
++    const ggml_hexagon_mem_state st = ggml_hexagon_mem_read();
++    const size_t extra = ggml_hexagon_real_align(false) + 4095;
++    auto fits = [&](size_t total) { return st.used <= total && size <= total - st.used && n_buffers <= (total - st.used - size) / extra; };
++    return !fits(st.most) ? 0 : fits(st.now()) ? 1 : 2;
 +}
 +
 +static bool ggml_hexagon_has_session(ggml_backend_dev_t dev) {
@@ -649,8 +754,8 @@ and for the window of one session, which only warns: _window, _measure_window, _
 +    if (strcmp(name, "ggml_backend_hexagon_memory_fits") == 0) {
 +        return (void *) ggml_backend_hexagon_memory_fits;
 +    }
-+    if (strcmp(name, "ggml_backend_hexagon_window") == 0) {
-+        return (void *) ggml_backend_hexagon_window;
++    if (strcmp(name, "ggml_backend_hexagon_memory_state") == 0) {
++        return (void *) ggml_backend_hexagon_memory_state;
 +    }
 +    if (strcmp(name, "ggml_backend_hexagon_measure_window") == 0) {
 +        return (void *) ggml_backend_hexagon_measure_window;
@@ -661,7 +766,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
      if (strcmp(name, "ggml_backend_split_buffer_type") == 0) {
          return (void *) ggml_backend_hexagon_split_buffer_type;
      }
-@@ -3872,7 +4279,9 @@
+@@ -3872,7 +4376,9 @@
      if (str_wait) opt_wait_limit = atoi(str_wait);
      const char * str_arch     = getenv("GGML_HEXAGON_ARCH");
      const char * str_vmem     = getenv("GGML_HEXAGON_VMEM");
@@ -671,7 +776,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
      const char * str_optrace  = getenv("GGML_HEXAGON_OPTRACE");
      const char * str_hostbuf  = getenv("GGML_HEXAGON_HOSTBUF");
      const char * str_dma64    = getenv("GGML_HEXAGON_DMA64");
-@@ -3907,8 +4316,6 @@
+@@ -3907,8 +4413,6 @@
  
      size_t MiB = 1024 * 1024;
  
@@ -680,7 +785,7 @@ and for the window of one session, which only warns: _window, _measure_window, _
      opt_dma64 = opt_arch > 79 && (!str_dma64 || atoi(str_dma64) != 0);
  
      auto RE_ICASE = std::regex_constants::icase;
-@@ -3963,7 +4370,18 @@
+@@ -3963,7 +4467,18 @@
              p = comma + 1;
          }
      }
