@@ -43,7 +43,7 @@ rm -rf "$W/engine/third_party/llama.cpp"; ln -s "$W/llama" "$W/engine/third_part
 apply() { tr -d '\r' < "$1" | patch -d "$2" -p1 --forward --batch --quiet --no-backup-if-mismatch --fuzz=0; }
 SIN=$HERE/validation/ggml-hexagon-sin.patch   # YuE2's sine operation, last in the list of operations: host and library must both have it
 HOST="$SIN $B/patches/ggml-hexagon-host-open.patch $HERE/patches/ggml-hexagon-shutdown.patch"
-for n in weights name wait-limit read-wait mm-defaults memory-limit; do HOST="$HOST $B/patches/ggml-hexagon-host-$n.patch"; done
+for n in weights name wait-limit read-wait mm-defaults memory-limit weight-rows; do HOST="$HOST $B/patches/ggml-hexagon-host-$n.patch"; done
 for p in $HOST; do apply "$p" "$W/llama/ggml"; done
 ENGINE="$B/patches/bigmoe-linked-backends-only.patch $B/patches/bigmoe-npu-memory-plan.patch $B/patches/bigmoe-suspend.patch"
 for p in $ENGINE; do apply "$p" "$W/engine"; done

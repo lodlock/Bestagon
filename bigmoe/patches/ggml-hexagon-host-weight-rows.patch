@@ -1,0 +1,171 @@
+For a program that multiplies with some rows of a weight (YuE2 takes the rows of its output layer that hold music tokens). Host side only.
+This ggml puts a weight into the NPU's tiles while it is loaded. A view of some rows had no mark of that: the CPU, which does this
+multiplication, got tiles read as ggml blocks, and YuE2 made a wrong song. Now:
+- reading any part of a tiled weight, through a view too, gives the ggml layout; parts that start or end inside a row no longer write too far;
+- the NPU refuses every operation on such a view. It took views of F16, BF16 and F32 weights and would have read tiles as rows;
+- Q6_K comes back exactly. Its largest factor is -128, not 127; the error was 0.4%.
+MIT, like ggml. Apply after ggml-hexagon-host-memory-limit.patch. Test: bigmoe/test-weight-rows.sh.
+
+--- a/src/ggml-hexagon/ggml-hexagon.cpp
++++ b/src/ggml-hexagon/ggml-hexagon.cpp
+@@ -1007,6 +1007,44 @@
+     }
+ }
+ 
++// Reads a part of tensor in the ggml layout if the weight behind it is tiled: tensor itself, or the weight it is a view of.
++// A view has no flag and no layout of its own, and its place in the weight is counted in the ggml layout. False: not tiled.
++static bool ggml_hexagon_read_tiled(const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
++    const ggml_tensor * owner = htp_tensor_root(tensor);
++    if ((ggml_hexagon_tensor_get_flags(owner) & HTP_TENSOR_TILED) == 0) {
++        return false;
++    }
++    if (tensor != owner) {
++        offset += tensor->view_offs;
++    }
++    // htp_unpack_tensor_tiled writes whole rows
++    const size_t row   = ggml_row_size(owner->type, owner->ne[0]);
++    const size_t first = offset / row;
++    const size_t n     = (offset + size + row - 1) / row - first;
++    const bool   whole = offset == first * row && size == n * row;
++    std::vector<uint8_t> temp(whole ? 0 : n * row);
++    uint8_t * dst = whole ? (uint8_t *) data : temp.data();
++
++    // the scheduler reads a window again for every graph that uses it: a large one by four threads
++    const size_t n_threads = size >= 4 * 1024 * 1024 && n >= 4 ? 4 : 1;
++    auto read = [&](size_t i) {
++        const size_t a = n * i / n_threads, b = n * (i + 1) / n_threads;
++        htp_unpack_tensor_tiled(dst + a * row, owner, (first + a) * row, (b - a) * row);
++    };
++    std::vector<std::thread> threads;
++    for (size_t i = 1; i < n_threads; i++) {
++        threads.emplace_back(read, i);
++    }
++    read(0);
++    for (auto & t : threads) {
++        t.join();
++    }
++    if (!whole) {
++        memcpy(data, temp.data() + (offset - first * row), size);
++    }
++    return true;
++}
++
+ static void ggml_backend_hexagon_buffer_get_tensor(ggml_backend_buffer_t buffer,
+                                                    const ggml_tensor *   tensor,
+                                                    void *                data,
+@@ -1020,8 +1058,7 @@
+     HEX_VERBOSE("ggml-hex: %s get-tensor %s : data %p offset %zu size %zu usage %d flags 0x%x\n",
+             sess->c_name(), tensor->name, data, offset, size, (int) buffer->usage, flags);
+ 
+-    if (flags & HTP_TENSOR_TILED) {
+-        htp_unpack_tensor_tiled(data, tensor, offset, size);
++    if (ggml_hexagon_read_tiled(tensor, data, offset, size)) {
+         return;
+     }
+     if (htp_tensor_is_stored_f16(tensor)) {
+@@ -1093,33 +1130,28 @@
+     HEX_VERBOSE("ggml-hex: %s get-tensor-2d %s : data %p offset %zu size %zu n_copies %zu stride_tensor %zu stride_data %zu usage %d\n",
+                 sess->c_name(), tensor->name, data, offset, size, n_copies, stride_tensor, stride_data, (int) buffer->usage);
+ 
+-    if ((flags & HTP_TENSOR_TILED) == 0) {
+-        if (htp_tensor_is_stored_f16(tensor)) {
+-            for (size_t i = 0; i < n_copies; i++) {
+-                htp_unpack_tensor_lowered_f16((uint8_t *) data + i * stride_data, tensor, offset + i * stride_tensor, size);
+-            }
+-            return;
++    if (n_copies == 0) {
++        return;
++    }
++
++    // a tiled weight: the rows between the first and the last copy at once
++    std::vector<uint8_t> temp;
++    if (ggml_hexagon_tensor_get_flags(htp_tensor_root(tensor)) & HTP_TENSOR_TILED) {
++        temp.resize((n_copies - 1) * stride_tensor + size);
++        ggml_hexagon_read_tiled(tensor, temp.data(), offset, temp.size());
++        for (size_t i = 0; i < n_copies; i++) {
++            memcpy((uint8_t *) data + i * stride_data, temp.data() + i * stride_tensor, size);
+         }
++        return;
++    }
++    if (htp_tensor_is_stored_f16(tensor)) {
+         for (size_t i = 0; i < n_copies; i++) {
+-            memcpy((uint8_t *)data + i * stride_data, (const uint8_t *)tensor->data + offset + i * stride_tensor, size);
++            htp_unpack_tensor_lowered_f16((uint8_t *) data + i * stride_data, tensor, offset + i * stride_tensor, size);
+         }
+         return;
+     }
+-
+-    size_t temp_size      = n_copies > 0 ? (n_copies - 1) * stride_tensor + size : 0;
+-    size_t slice_size     = tensor->ne[1] * ggml_row_size(tensor->type, tensor->ne[0]);
+-    size_t slice_offset   = offset % slice_size;
+-    size_t row_size_bytes = ggml_row_size(tensor->type, tensor->ne[0]);
+-
+-    GGML_ASSERT((slice_offset % row_size_bytes) == 0 && "offset must be aligned to row boundary");
+-    GGML_ASSERT((temp_size % row_size_bytes)    == 0 && "temp_size must be a multiple of row size");
+-    GGML_ASSERT((offset + temp_size) <= ggml_nbytes(tensor));
+-
+-    std::vector<uint8_t> temp_buf(temp_size);
+-    htp_unpack_tensor_tiled(temp_buf.data(), tensor, offset, temp_size);
+-
+     for (size_t i = 0; i < n_copies; i++) {
+-        memcpy((uint8_t *) data + i * stride_data, temp_buf.data() + i * stride_tensor, size);
++        memcpy((uint8_t *) data + i * stride_data, (const uint8_t *) tensor->data + offset + i * stride_tensor, size);
+     }
+ }
+ 
+@@ -3839,6 +3871,9 @@
+             if (op->src[i] && ggml_backend_hexagon_buffer_type_get_alloc_size(&dev_ctx->buffer_type, op->src[i]) > sess->max_vmem) {
+                 supp = false;
+             }
++            if (op->src[i] && htp_is_tiled_weight_window(op->src[i])) {
++                supp = false;
++            }
+         }
+         if (supp) {
+             supp = htp_kparams_check(sess, op);
+--- a/src/ggml-hexagon/htp-common.h
++++ b/src/ggml-hexagon/htp-common.h
+@@ -166,6 +166,18 @@
+     return htp_is_tiled_weight_tensor(htp_weight_storage(t));
+ }
+ 
++// Whether t is a window of a loaded weight that this backend keeps tiled, or may tile at any time. No op can read such a
++// window in place: the CPU gets it in the ggml layout. Unlike the other questions of supports_op this one needs the buffer,
++// to tell a weight from a cache; before there is one, only whole weights are asked about.
++static inline bool htp_is_tiled_weight_window(const struct ggml_tensor * t) {
++    if (!htp_is_partial_view(t)) {
++        return false;
++    }
++    const struct ggml_tensor * owner = htp_tensor_root(t);
++    return owner->buffer && ggml_backend_buffer_get_usage(owner->buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS &&
++           ggml_hexagon_tensor_can_tile(owner);
++}
++
+ static inline bool ggml_hexagon_tensor_will_tile(const struct ggml_tensor * t) {
+     return ggml_hexagon_tensor_is_tiled(t) || ggml_hexagon_tensor_can_tile(t);
+ }
+--- a/src/ggml-hexagon/htp-repack.cpp
++++ b/src/ggml-hexagon/htp-repack.cpp
+@@ -934,15 +934,18 @@
+                 }
+             }
+ 
+-            float max_abs_scale = 0.0f;
++            // quantize_row_q6_K gives the largest sub-scale the factor -128, so that d comes back exactly
++            float max_scale = 0.0f;
+             for (int s = 0; s < 16; s++) {
+-                max_abs_scale = (std::max)(max_abs_scale, fabsf(sub_scales[s]));
++                if (fabsf(sub_scales[s]) > fabsf(max_scale)) {
++                    max_scale = sub_scales[s];
++                }
+             }
+ 
+-            if (max_abs_scale == 0.0f) {
++            if (max_scale == 0.0f) {
+                 b->d = GGML_FP32_TO_FP16(0.0f);
+             } else {
+-                b->d = GGML_FP32_TO_FP16(max_abs_scale / 127.0f);
++                b->d = GGML_FP32_TO_FP16(max_scale / -128.0f);
+                 const float d_actual = GGML_FP16_TO_FP32(b->d);
+                 const float inv_d    = (d_actual != 0.0f) ? (1.0f / d_actual) : 0.0f;
+                 for (int s = 0; s < 16; s++) {

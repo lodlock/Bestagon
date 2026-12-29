@@ -108,7 +108,7 @@ bash bigmoe/build.sh ~/bestagon-tools out/bigmoe
 The output is `libbestagon-bigmoe-server.so` (a program, named so that Android installs it), `libbestagon-bigmoe-htp-v81.so`, `manifest.json`, `SHA256SUMS` and the licences. The script fails if the hashes differ from `bigmoe/SHA256SUMS`.
 The two files belong together and to nothing else. The memory limit above is in the server too: it asks with its whole plan for the NPU before the first buffer and says in the load error what it needed and what is possible.
 `GET /api/npu-memory` gives the figures at any time (`used`, `now`, `most`, `window` in bytes, `window_measured`, `last_refusal`), before a model is loaded too. With `?bytes=N` it also says whether N more fit: `now`, `after_closing_apps` or `no`. `--measure-npu-window` as the only argument measures the window, prints the record and ends; the exit code is 0 if it was measured. With little free memory the record can say `kind=at_least`: the window is that large or larger. It cannot be handed in. Start the server with `GGML_HEXAGON_DMA64=0`, and with `ADSP_LIBRARY_PATH` set to the folder of the library. It needs an armv8.7 processor with i8mm.
-The library also has the sine operation of YuE2 (`validation/ggml-hexagon-sin.patch`), so that a yue2.cpp built with the same ggml and the same patch can use it. No operation of the chat engine changes its number.
+The library also has the sine operation of YuE2 (`validation/ggml-hexagon-sin.patch`), so that a yue2.cpp built with the same ggml and the same patch can use it. It must also have `bigmoe/patches/ggml-hexagon-host-weight-rows.patch`: without it YuE2 made a wrong song on a phone. The correction is tested on the PC only. No operation of the chat engine changes its number.
 
 **Saving a chat and restoring it** (off unless the server is started with `--state-dir FOLDER`): `POST /api/session/suspend` writes the chat in memory to a file and unloads the model, `POST /api/session/resume` reads it back after the model was loaded again with the same settings.
 
@@ -123,11 +123,11 @@ If the NPU does not answer for 120 seconds the server ends itself; `GGML_HEXAGON
 Unlike upstream, the extra transform (FWHT) for Q6_K, Q8_0 and F8_E4M3 weights is off by default: with it `test-backend-ops` failed for Q6_K and Q8_0 on a phone, without it both passed. `GGML_HEXAGON_MM_FWHT=1` turns it on.
 `GGML_HEXAGON_WEIGHT_REFRESH=1` is for finding faults only: the DSP reads every weight anew in every batch, which is slow. It is off by default.
 
-**This pair has not run on a phone.** The same library without the sine operation has, on one SM8850 phone, in these multiplication tests and with three models. Saving and restoring ran there too, with an earlier server: Qwen3.6-35B-A3B gave the same tokens and log-probabilities as without a break, at 2,500 and 12,500 tokens. With one model, a Gemma 4 26B with experts, the engine refused the NPU: it chose the CPU's next token in only 61% of positions.
+**This library and the server before the last correction have run on one SM8850 phone with Qwen3.6-35B-A3B:** a chat of 2,529 tokens, saved and restored, went on with the same tokens and log-probabilities as without a break. Use a fixed `--cache-mb` there: with `auto`, free memory fell to 0.6 GB. The same library without the sine operation ran in these multiplication tests and with three models; with an earlier server a chat of 12,500 tokens was restored too. With one model, a Gemma 4 26B with experts, the engine refused the NPU: it chose the CPU's next token in only 61% of positions.
 
 ## Tests
 
-With the variables above, on the desktop: `host-test/run_isolation_test.sh` (no SDK file is used), `run_host_tests.sh`, `run_stop_test.sh`, `run_lifecycle_test.sh` (the host backend on a fake NPU driver), `PART=model host-test/run_sync_test.sh` and `probe/coh2/test_desktop.sh`.
+With the variables above, on the desktop: `host-test/run_isolation_test.sh` (no SDK file is used), `run_host_tests.sh`, `run_stop_test.sh`, `run_lifecycle_test.sh` (the host backend on a fake NPU driver), `PART=model host-test/run_sync_test.sh` and `probe/coh2/test_desktop.sh`. For the pair: `bash bigmoe/test-weight-rows.sh <ggml> <output>`, with `llama/ggml` from the `WORK` folder of `bigmoe/build.sh`.
 The other parts of `run_sync_test.sh` need [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) in `YUE2_DIR`. `probe/` has programs that check a phone's DSP interfaces; run them first on a new phone.
 
 ## Licence and origin

@@ -9,7 +9,7 @@ A living file: update it with the work that changes the state. The rules are in 
 **What works**
 
 - The DSP library for ggml: 16 variants, hashes in `builds.txt`. Phone runs so far are for older hashes, see `VALIDATION.md`.
-- The BigMoeOnEdge pair for an app: `bigmoe/build.sh`, hashes in `bigmoe/SHA256SUMS`. Library `0bcea1e6…` and server `722e3df4…`: **neither has run on a phone.** Their parts have, in earlier builds: the library without the sine operation (`16c29230…`), the memory limit in a small test program, saving and restoring a chat on the engine before the memory limit.
+- The BigMoeOnEdge pair for an app: `bigmoe/build.sh`, hashes in `bigmoe/SHA256SUMS`. Library `0bcea1e6…` and the server before this one (`722e3df4…`) ran on one phone on 29 December: chat, saving and restoring are right, but YuE2 with that ggml made a wrong song. **Fixed on the PC, not yet run on a phone:** server `723511a2…`; the library is the same.
 - Settings for Qwen3.6-35B-A3B on the NPU: `GGML_HEXAGON_MM_SELECT=2`, `GGML_HEXAGON_FA_SELECT=2`, `GGML_HEXAGON_DMA64=0`.
 
 **Known faults and limits**
@@ -17,10 +17,13 @@ A living file: update it with the work that changes the state. The rules are in 
 - `GGML_HEXAGON_FA_SELECT=3`, ggml's default, can give another text for the same prompt with a Q8_0 KV cache. Use `2`.
 - `test-backend-ops` on the phone: SOFTPLUS fails; F32 x F16 multiplications with K=4 failed in earlier runs, cause unknown.
 - Gemma 4 26B with experts is not accurate enough on the NPU. Closed.
+- **YuE2 must be built with `ggml-hexagon-host-weight-rows.patch`**, with this ggml. Without it, it makes a wrong song whenever it multiplies with some rows of its output layer. Expect one step to cost more than with a layer of its own: see "The wrong song".
+- yue2.cpp (`qw3lm_load`) ignores that loading the weights failed and goes on with freed memory: a crash when the memory limit refuses. To be corrected in YuE2.
+- With `--cache-mb auto` the engine takes its cache before the NPU's work buffers: on the phone free memory fell to 0.6 GB while Qwen3.6 loaded. With `--cache-mb 2500` the lowest was 1.16 GB.
 - The memory limits are estimates. A load that has to wait can close other apps' background services, and can now and then be refused by bad luck: Android starts to close apps just above the critical level.
 - The server's library keeps memory mapped on the DSP side when a session stops (`MMAP_CLEANUP=0`). Ending the server's process is the safe way to free the NPU.
 
-**Open, without a phone:** report the LLVM fault upstream (the owner decides). **Open, with a phone:** the new pair with a real model: chat, save, a song with the same library, restore, same answer, and the memory in between; a load of 9 GB from 4 to 5 GB free, and whether the loading app survives; the 16 new libraries; YuE2 with the new library and the changed shutdown.
+**Open, without a phone:** report the LLVM fault upstream (the owner decides). **Open, with a phone:** a song with the corrected server's ggml, right and how fast; a cache size for `--cache-mb` that leaves enough memory; a load of 9 GB from 4 to 5 GB free, and whether the loading app survives; the 16 new libraries; YuE2 with the new library and the changed shutdown.
 
 **Build and test on GitHub**
 
@@ -150,6 +153,28 @@ The faults the review found, one commit per subject, each with a test in `host-t
 - **Mappings on the DSP side** (`ggml-hexagon-dsp-mmap-cleanup.patch`): stopping a session left mapped what the host had not unmapped. **All 16 hashes are new and none has run on a phone**; v81 default `19f8a3e56934573645ffde4b21ef025fd061e5b8f2c283862f3fed743207c02f`. `MMAP_CLEANUP=0` still gives `dc24ce65…`, the library that ran. The BigMoeOnEdge build uses `MMAP_CLEANUP=0`, so its library stays the same and keeps this leak.
 - **Detaching and reattaching a buffer** (`ggml-hexagon-host-detach.patch`, the last commit, can be left out): a handle works once, a failed session start loses nothing, weights are refused, and the memory's address stays the same. Whether a phone's driver accepts mapping the same memory in a new session is unknown.
 - Checked in WSL on 27 December, with all four parts: 16 of 16 hashes, isolation, host, stop, lifecycle, sync model, `coh2`, and the host file compiles for Android. Not run on GitHub.
+
+### First phone run of the pair (29 December, one SM8850 phone, library `0bcea1e6…`, server `722e3df4…`)
+
+Qwen3.6-35B-A3B, 16,384 tokens of context, `MM_SELECT=2`, `FA_SELECT=2`, `DMA64=0`, `--cache-mb 2500`. YuE2 3B Q5_K_M: yue2.cpp's `yue-synth` without YuE2-Android's own patches, built with the pair's ggml.
+
+- **Passed:** the start check agrees with the CPU in 97%. Saved after turn 1 (2,529 tokens, 225 MB, 0.5 s), server ended, song and memory program run, restored in 0.8 s: turn 2 equals the uninterrupted chat in all 200 tokens and their log-probabilities. The file was gone afterwards. A wrong `expect_tokens` is refused. With 2 GiB held by another program and `GGML_HEXAGON_MEM_RESERVE=4G` the load is refused (`critical_level`), the file stays and restores later. After a kill during a save, the next start removes the half file and the older chat and leaves a foreign file.
+- **Failed, the song:** the NPU's music tokens differ from the CPU's from the first one on (0 of 250 equal; 73 different values instead of 230). YuE2's own older library starts like the CPU. With `GGML_HEXAGON_RT_REPACK=0` 40 of 50 tokens of a 2-second song equal the CPU's, and 10 of 10 with one pass. Ten other switches do not help, among them the multiplication and attention routes, fusion and `WEIGHT_REFRESH`. Cause and correction: next section.
+- **Failed, once:** a song with one pass (`cfg_scale` 1) ended with a memory fault in `ggml_hexagon_weight_written`, which `ggml-hexagon-host-weights.patch` adds, called from `graph_optimize`. Its log shows why: the memory limit had refused 672 MB of the weights, and yue2.cpp went on. The next run, with enough memory, did not crash.
+- **Speed:** 10 seconds of music took 166 s, 613 ms per token step (two passes). The older library: 95 s, 333 ms. On the CPU a step took 110 ms, but the audio model was far slower. With `RT_REPACK=0` a step took 791 ms in a 2-second song.
+- **Failed, 9 GB:** from 9.3 GB free the memory program got 8.6 GB; the last piece was refused at 0.79 GB free. All memory came back. The day before, 9 GB had fitted.
+- **Failed, first load:** `--cache-mb auto` made a 5.0 GB cache; free memory fell to 0.6 GB in the start check and the test's stop rule (0.7 GB) ended the server.
+- No system or app process restarted; the battery stayed at 31 °C or below.
+
+### The wrong song: cause and correction (29 December, PC only)
+
+- **Cause, in ggml's code, not in Bestagon's patches:** this ggml puts a weight into the NPU's tiles while it is loaded; YuE2's older ggml did that only for weights the NPU multiplies with. YuE2 multiplies with 32,770 rows of its output layer, as a view. The NPU refuses that, so the CPU gets a copy of the rows, and `get_tensor` did not see that the memory behind a view is tiled.
+- **Shown with the model's own output layer** on ggml's stub driver: of the 55.1 MB of those rows, 54.8 MB came back wrong; with `ggml-hexagon-host-weight-rows.patch` not one byte differs.
+- **Also corrected there:** the NPU accepted rows of F16, BF16 and F32 weights and would have read tiles as rows; a read that starts or ends inside a row wrote past its end; Q6_K came back with an error of 0.4%.
+- **Test:** `bash bigmoe/test-weight-rows.sh <ggml> <output>`, ten weight types, with the address checker; without the patch it fails 111 times. The whole `yue-synth` ran on a simulated NPU, which computes nothing, with that checker: no error, and no other tiled weight is used through a view.
+- **Cost:** turning the rows back takes 35 ms per step on the PC with four threads (one thread 142 ms, the wrong plain copy 4 ms). On a phone it will be more; not measured. YuE2-Android's `yue2-lm-head-window.patch` avoids it: it loads these rows as a weight of their own, which the NPU multiplies with. It does so only when no score has to be written.
+- **Not explained:** 613 ms per step against 333 ms with the older library. The wrong copy was not slower than the old one. Most likely the `baseline` cache maintenance with a large KV cache; not measured.
+- Server `723511a2…`, two builds with the same result; library unchanged. All engine tests and the checks of `AGENTS.md` pass.
 
 ### One pair for chat and music: suspend, memory limit, sine (29 December, PC only)
 
