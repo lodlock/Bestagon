@@ -1,15 +1,47 @@
 # Bestagon: current state
 
-A living file: update it with the work that changes the state. The rules are in [AGENTS.md](AGENTS.md), what has been tested is in [VALIDATION.md](VALIDATION.md). State: 27 December 2026.
+A living file: update it with the work that changes the state. The rules are in [AGENTS.md](AGENTS.md), what has been tested is in [VALIDATION.md](VALIDATION.md). State: 28 December 2026.
+
+## Start here: working with only what is on GitHub
+
+`.local/` and the `exp/` branches named below are on the owner's computer and in no clone. Nothing below needs them, unless it says so.
+
+**What works**
+
+- The DSP library for ggml: 16 variants, hashes in `builds.txt`. Phone runs so far are for older hashes, see `VALIDATION.md`.
+- The BigMoeOnEdge pair for an app: `bigmoe/build.sh`, hashes in `bigmoe/SHA256SUMS`. The library `16c29230…` has run on one phone. The server `0c9e1330…` has not; its memory code has, in a small test program.
+- Settings for Qwen3.6-35B-A3B on the NPU: `GGML_HEXAGON_MM_SELECT=2`, `GGML_HEXAGON_FA_SELECT=2`, `GGML_HEXAGON_DMA64=0`.
+
+**Known faults and limits**
+
+- `GGML_HEXAGON_FA_SELECT=3`, ggml's default, can give another text for the same prompt with a Q8_0 KV cache. Use `2`.
+- `test-backend-ops` on the phone: SOFTPLUS fails; F32 x F16 multiplications with K=4 failed in earlier runs, cause unknown.
+- Gemma 4 26B with experts is not accurate enough on the NPU. Closed.
+- The memory limits are estimates. A load that has to wait can close other apps' background services, and can now and then be refused by bad luck: Android starts to close apps just above the critical level.
+- The server's library keeps memory mapped on the DSP side when a session stops (`MMAP_CLEANUP=0`). A corrected library would have a new hash that has never run.
+
+**Open, without a phone:** report the LLVM fault upstream (the owner decides). **Open, with a phone:** the server with a real model and its memory use; a load of 9 GB from 4 to 5 GB free, and whether the loading app survives; the 16 new libraries; YuE2 with the new library and the changed shutdown.
+
+**Build and test on GitHub**
+
+| Workflow | Starts | Does |
+|---|---|---|
+| `desktop.yml` | every push, every pull request | the desktop tests, seven jobs, no compiler needed |
+| `reproduce.yml` | by hand on any branch; tags `v*`; `main`, if the compiler files or the workflow itself changed | builds the compiler (1 to 2 hours, then cached), checks the 16 hashes, isolation, and the BigMoeOnEdge pair |
+
+Neither publishes anything, uploads a library or uses a secret. **A change to `shim/`, `patches/` or `bigmoe/` does not start `reproduce.yml`: start it by hand.** An app that builds the pair itself needs only the commit: `bash bigmoe/build.sh <tools> <output>`. The commit must stay reachable from a branch or tag on GitHub.
+
+**Changing a patch:** fetch the sources (`fetch-ggml.sh`; for the pair the commits in `bigmoe/sources.env`), apply the patches in the order of `patches/host.list` or `patches/dsp.list` (for the pair: the lists in `bigmoe/build.sh`), commit that in a scratch repository, edit, and write the difference back to the patch file. `ggml-hexagon-host-memory-limit.patch` exists twice, for both ggml versions: change both. The tests are in `host-test/run_lifecycle_test.sh`, each with a faulty version that it must notice. The server's hash changes with every host change: put the new one into `bigmoe/SHA256SUMS` only after two builds in different folders agree.
 
 ## Releases
 
 | Tag | Commit | |
 |---|---|---|
-| `v0.1.1` | `4a57314` | The latest. Wrong results for some weight types on ggml's default route: set `GGML_HEXAGON_MM_SELECT=2` |
+| `v0.1.2` | `534a9d7` | The latest, 23 December. The LLVM correction: `build-llvm.sh` applies `patches/llvm-hexagon-qfp-restore.patch`, `build-dsp.sh` refuses a compiler without it, all 16 hashes are new |
+| `v0.1.1` | `4a57314` | Wrong results for some weight types on ggml's default route: set `GGML_HEXAGON_MM_SELECT=2` |
 | `v0.1.0` | `90176fa` | `build-llvm.sh` names a toolchain address that never existed. Same runtime. Left as it is; tags are not moved |
 
-**`v0.1.2`, released on 23 December (commit `534a9d7`):** the LLVM correction below. `build-llvm.sh` applies `patches/llvm-hexagon-qfp-restore.patch`, `build-dsp.sh` refuses a compiler without it, and all 16 hashes are new. `shim/` and the ggml patches are unchanged, and so is the interface to the host.
+Everything since `v0.1.2` is unreleased: the BigMoeOnEdge pair, the session corrections and the memory limit.
 
 Source only, no compiled libraries. Bestagon was extracted from [YuE2-Android](https://github.com/lodlock/YuE2-Android), its first user; the history before the extraction is in that project's `AGENT_HANDOFF.md`, up to round 50.
 
@@ -86,7 +118,7 @@ With library `027825559d82…` the engine's own check agrees with the CPU on 61%
 
 ### The BigMoeOnEdge pair from public sources (27 December, PC only)
 
-In `bigmoe/`; use and limits are in the README. The library has run on one phone (above), **the server has not**.
+In `bigmoe/`; use and limits are in the README. The state on that day; later servers are described below.
 
 - `bigmoe/build.sh <tools> <output>` fetches the pinned sources, builds the DSP library (`baseline`) and the server, and compares both with `bigmoe/SHA256SUMS`. Three builds from fresh clones in different folders gave the same files: library `16c292305a15…`, server `c498d484ad13…`. With the changed default the server is `c041edf3baa3…` (one clean build). Not run on GitHub; the NDK download and a compiler built from zero were not part of these runs.
 - The library's seven runtime functions now come from LLVM's source, not from the ready-made archive. Five are the same code; the two half/float conversions differ in code and gave the same result for every possible input in QEMU. Apart from them only addresses changed. The picolibc headers still come from the ready-made download.
@@ -148,8 +180,6 @@ Version 4 checked the same day (PC only): the four main faults are solved on the
 
 ## Next
 
-1. The BigMoeOnEdge build on a phone with a Qwen model, and with the new server.
-2. The phone test in YuE2, with the new library, Q5_K_M or Q6_K included and the changed shutdown, before it moves its pin.
-3. If wanted: report the bug to LLVM; look for the cause of the F32 x F16 failures.
+The open points are at the top. The order: the server with a Qwen model on a phone, then YuE2 with the new library (Q5_K_M or Q6_K and the changed shutdown included) before it moves its pin.
 
 With `v0.1.1` or older set `GGML_HEXAGON_MM_SELECT=2` for models with Q4_1, Q5_1, Q4_K, Q5_K, Q6_K or NVFP4 weights; files named Q4_0 often contain some.

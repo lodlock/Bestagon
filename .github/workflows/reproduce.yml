@@ -1,5 +1,5 @@
 name: Reproduce the validated libraries
-# Builds the pinned compiler (about an hour or more the first time, then cached) and compares all hashes. No library is uploaded.
+# Builds the pinned compiler (about an hour or more the first time, then cached) and compares all hashes, those of the BigMoeOnEdge pair too. No library is uploaded.
 on:
   workflow_dispatch:
   push:
@@ -21,8 +21,9 @@ jobs:
             ~/tools/llvm-install
             ~/tools/llvm-release
           key: tools-${{ hashFiles('toolchain.env', 'build-llvm.sh', 'patches/llvm-hexagon-qfp-restore.patch') }}
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build zstd
       - if: steps.tools.outputs.cache-hit != 'true'
-        run: sudo apt-get update && sudo apt-get install -y ninja-build zstd && sh build-llvm.sh ~/tools
+        run: sh build-llvm.sh ~/tools
       - run: sh fetch-ggml.sh "$RUNNER_TEMP/ggml"
       - run: |
           . ./toolchain.env
@@ -30,3 +31,4 @@ jobs:
           export GGML_DIR="$RUNNER_TEMP/ggml" EXTRA_PATCHES="$PWD/validation/ggml-hexagon-sin.patch"
           JOBS=4 OUT="$RUNNER_TEMP/verify" sh verify-builds.sh
           OUT="$RUNNER_TEMP/isolation" sh host-test/run_isolation_test.sh
+      - run: bash bigmoe/build.sh ~/tools "$RUNNER_TEMP/bigmoe"
