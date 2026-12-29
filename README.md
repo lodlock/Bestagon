@@ -49,6 +49,50 @@ The known hashes include it; without it you get a different library that has not
 Read [COMPATIBILITY.md](COMPATIBILITY.md) first. Host and DSP library must come from the same ggml and the same patches: **a mismatch runs wrong operations without an error.**
 `manifest.json` records what a library was built from.
 
+### Memory limit
+
+The NPU uses the phone's normal memory. The host side therefore refuses a request that does not fit, whichever program asks: every buffer, before the driver is called, and the weights of a model as a whole, before the first buffer.
+
+- **Allowed in total:** what the backend already holds, plus what Android says is available at that moment (`MemAvailable`), less a reserve. If that cannot be read, nothing is given.
+- **Reserve:** a tenth of the phone's memory, at least 1 GiB, so that Android and other apps keep running. This is a judgement, not a measurement.
+- **One buffer** must stay below 2 GiB.
+- **It can only be made stricter:** `GGML_HEXAGON_MEM_RESERVE` (MiB, or with K, M, G) for a larger reserve, the third value of `GGML_HEXAGON_MBUF` for a lower total. Larger or smaller values the other way have no effect.
+- **A refusal is an ordinary error:** no buffer or no backend, nothing kept, and in ggml's log `NPU memory limit: requested ... bytes, used ..., allowed ...`.
+
+Ask before you load. `ggml_backend_reg_get_proc_address(reg, "ggml_backend_hexagon_memory_fits")` gives:
+
+```c
+// May size more bytes in n_buffers buffers be taken now? 0 = no. 1 = yes. 2 = yes, but it is larger than the window: possible, may be much slower.
+// allowed (in total) and used may be NULL. Takes nothing, starts no session.
+int fits(size_t size, size_t n_buffers, size_t * allowed, size_t * used);
+```
+
+The answer holds for that moment only; other apps take memory too.
+ggml's own memory query keeps saying "not stated" unless you set a total: the memory is the CPU's as well, and ggml would count it twice.
+
+### The NPU's window
+
+One NPU session can have only about 3 GiB mapped at a time. This limits one buffer and one batch of work, **not** what a session may hold: a larger model runs, but its parts are mapped in turns, which may be much slower. Bestagon warns in the log and in the answer `2` above.
+
+The driver cannot be asked for the window. Without a measurement it is **assumed**: 3,200 MiB from v75 on, 3,000 MiB below. It can be measured on the device: memory is mapped in pieces until the driver refuses, always within the memory limit above, and then given back. These come from `ggml_backend_reg_get_proc_address()` too:
+
+```c
+// Window of one session in bytes; *measured is 1 or 0 (assumed).
+size_t ggml_backend_hexagon_window(int * measured);
+// Measures now, before the first use of the NPU or after ggml_backend_hexagon_reset_session. record needs 1024 bytes. timeout_ms 0 = 30 seconds.
+// 0 = measured, 1 = too little phone memory, 2 = time limit, 3 = the driver refused, 4 = the NPU is in use, 5 = record too small.
+int ggml_backend_hexagon_measure_window(ggml_backend_dev_t dev, uint32_t timeout_ms, char * record, size_t record_size);
+// Uses a kept record, before the first use of the NPU. 1 = used, 0 = ignored, with the reason in the log.
+int ggml_backend_hexagon_use_window_record(ggml_backend_dev_t dev, const char * record);
+```
+
+- **The record** is one line of text. Your program keeps it and hands it in at each start, with the function or in `GGML_HEXAGON_VMEM_RECORD`. It holds the device model and the system build, so treat it as private. A damaged, implausible or foreign one is ignored: device, system build, vendor build (it brings the driver) and DSP library must be the same.
+- **It needs up to about 4 GB** beyond the reserve for a moment. With less there is no result, because that would be the phone's limit and not the NPU's.
+- **If the driver hangs,** the function returns after its time limit, but memory and NPU stay taken until the driver answers. Measuring in a process of its own avoids this.
+- `GGML_HEXAGON_VMEM` can lower the window, not raise it. `0` measures at the first session and writes the record to the log.
+
+**The memory limit and the measurement are tested on the desktop with a fake driver, not on a phone.**
+
 ## BigMoeOnEdge server
 
 `bigmoe/` builds the server of [BigMoeOnEdge](https://github.com/Helldez/BigMoeOnEdge) v0.59.0 for arm64 Android and a DSP library for its newer ggml, from source and with one command. It also needs unzip and binutils;
@@ -59,7 +103,8 @@ bash bigmoe/build.sh ~/bestagon-tools out/bigmoe
 ```
 
 The output is `libbestagon-bigmoe-server.so` (a program, named so that Android installs it), `libbestagon-bigmoe-htp-v81.so`, `manifest.json`, `SHA256SUMS` and the licences. The script fails if the hashes differ from `bigmoe/SHA256SUMS`.
-The two files belong together and to nothing else. Start the server with `GGML_HEXAGON_DMA64=0`, and with `ADSP_LIBRARY_PATH` set to the folder of the library. It needs an armv8.7 processor with i8mm.
+The two files belong together and to nothing else. The memory limit above is in the server too: it asks with its whole plan for the NPU before the first buffer and says in the load error what it needed and what was allowed.
+`GET /api/npu-memory` gives the figures at any time (`allowed`, `used`, `window` in bytes, `window_measured`). `--measure-npu-window` as the only argument measures the window, prints the record and ends; the exit code is 0 if it was measured. Start the server with `GGML_HEXAGON_DMA64=0`, and with `ADSP_LIBRARY_PATH` set to the folder of the library. It needs an armv8.7 processor with i8mm.
 If the NPU does not answer for 120 seconds the server ends itself; `GGML_HEXAGON_WAIT_LIMIT` changes that (seconds, 0 = never).
 Unlike upstream, the extra transform (FWHT) for Q6_K, Q8_0 and F8_E4M3 weights is off by default: with it `test-backend-ops` failed for Q6_K and Q8_0 on a phone, without it both passed. `GGML_HEXAGON_MM_FWHT=1` turns it on.
 `GGML_HEXAGON_WEIGHT_REFRESH=1` is for finding faults only: the DSP reads every weight anew in every batch, which is slow. It is off by default.

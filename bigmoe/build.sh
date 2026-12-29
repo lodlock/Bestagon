@@ -42,9 +42,10 @@ cp -r "$W/llama/ggml" "$W/ggml-clean"
 rm -rf "$W/engine/third_party/llama.cpp"; ln -s "$W/llama" "$W/engine/third_party/llama.cpp"
 apply() { tr -d '\r' < "$1" | patch -d "$2" -p1 --forward --batch --quiet --no-backup-if-mismatch --fuzz=0; }
 HOST="$B/patches/ggml-hexagon-host-open.patch $HERE/patches/ggml-hexagon-shutdown.patch"
-for n in weights name wait-limit read-wait mm-defaults; do HOST="$HOST $B/patches/ggml-hexagon-host-$n.patch"; done
+for n in weights name wait-limit read-wait mm-defaults memory-limit; do HOST="$HOST $B/patches/ggml-hexagon-host-$n.patch"; done
 for p in $HOST; do apply "$p" "$W/llama/ggml"; done
-apply "$B/patches/bigmoe-linked-backends-only.patch" "$W/engine"
+ENGINE="$B/patches/bigmoe-linked-backends-only.patch $B/patches/bigmoe-npu-memory-plan.patch"
+for p in $ENGINE; do apply "$p" "$W/engine"; done
 
 step "DSP library"
 sh "$B/build-runtime.sh" "$W/runtime.a"
@@ -66,7 +67,7 @@ step "licences and manifest"
 mkdir "$OUT/licenses"; cp "$W/engine/LICENSE" "$OUT/licenses/BigMoeOnEdge-LICENSE"; cp "$W/engine/THIRD_PARTY_LICENSES" "$OUT/licenses/BigMoeOnEdge-THIRD_PARTY_LICENSES"
 cp "$W/llama/LICENSE" "$OUT/licenses/llama.cpp-LICENSE"; cp "$HERE/LICENSE" "$OUT/licenses/Bestagon-LICENSE"; cp "$HERE/NOTICE" "$OUT/licenses/Bestagon-NOTICE"
 cp -r "$HERE/third_party/licenses" "$OUT/licenses/Bestagon-third-party"; cp "$HERE/third_party/fastrpc/LICENSE.txt" "$OUT/licenses/Bestagon-third-party/fastrpc-BSD-3-Clause.txt"
-python3 -I - "$W/dsp/manifest.json" "$OUT" "$ENGINE_COMMIT" "$LLAMA_COMMIT" "$NDK_REVISION" "$CMAKE_VERSION" "$LLVM_COMMIT" $HOST "$B/patches/bigmoe-linked-backends-only.patch" <<'PY'
+python3 -I - "$W/dsp/manifest.json" "$OUT" "$ENGINE_COMMIT" "$LLAMA_COMMIT" "$NDK_REVISION" "$CMAKE_VERSION" "$LLVM_COMMIT" $HOST $ENGINE <<'PY'
 import hashlib, json, os, sys
 dsp, out, engine, llama, ndk, cmake, llvm = sys.argv[1:8]
 h = lambda p, lf=False: hashlib.sha256(open(p, 'rb').read().replace(b'\r' if lf else b'', b'') if lf else open(p, 'rb').read()).hexdigest()

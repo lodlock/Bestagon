@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # The real host backend, with the patches of patches/host.list, on a fake NPU driver (lifecycle/fake_npu.c, which computes nothing):
-# waiting before reads, ending and restarting the session, and keeping a buffer meanwhile. Then each correction is taken out, and its test must fail.
+# waiting before reads, ending and restarting the session, keeping a buffer meanwhile, the memory limit, and measuring the window. Then each correction is taken out, and its test must fail.
 #   GGML_DIR, OUT, CC, CXX, EXTRA_PATCHES as in run_stop_test.sh   needs gcc with its address and thread checkers
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd); OPEN_DIR=$(cd "$HERE/.." && pwd); REPO=$(cd "$OPEN_DIR/../.." && pwd)
@@ -15,7 +15,7 @@ done
 G="$OUT/ggml/src"; HEX="$G/ggml-hexagon"
 sed 's/@GGML_VERSION_MAJOR@/1/; s/@GGML_VERSION_\(MINOR\|PATCH\)@/0/; s/@[A-Z_]*@/host-test/' "$G/ggml-version.h.in" > "$G/ggml-version.h"
 INC="-I$OUT/ggml/include -I$G -I$HEX -I$HEX/htp -I$OPEN_DIR/shim/include -I$OPEN_DIR/third_party/fastrpc/inc"
-FLAGS="-O1 -g -w -D__fp16=_Float16 -DYHX_OPEN_HOST=1 -D_GNU_SOURCE $INC"
+FLAGS="-O1 -g -w -D__fp16=_Float16 -DYHX_OPEN_HOST=1 -D_GNU_SOURCE -DGGML_HEXAGON_MEMINFO=\"meminfo\" $INC"
 $CC -std=gnu11 -O1 -w -fPIC -shared -Wl,-Bsymbolic-functions -fvisibility=hidden $INC "$T/fake_npu.c" -lpthread -o "$OUT/lib/libcdsprpc.so"
 
 # the mutants: ggml-hexagon.cpp with one correction taken out
@@ -32,10 +32,24 @@ mutant no_end        's/^    if (g_hex_shutting_down) {/    if (false) {/'
 mutant no_lock       "$(within ggml_backend_hexagon_shutdown) s/^    std::lock_guard.*//"
 MUTANTS="$MUTANTS no_count no_end no_lock"
 mutant twice         's/^    g_hex_detached.erase(it);//'
-mutant lost_handle   's/^    auto sbuf = std::make_unique<ggml_hexagon_shared_buffer>(sess, it->second.mem);/&/; /^static ggml_backend_buffer_t ggml_backend_hexagon_reattach_buffer(.*{$/,/^}/ s/^    auto sess    = dev_ctx->session();/    ggml_hexagon_detached kept = it->second; g_hex_detached.erase(it); auto sess = dev_ctx->session(); it = g_hex_detached.emplace(handle, kept).first;/'
+mutant lost_handle   's/^    auto sbuf = std::make_unique<ggml_hexagon_shared_buffer>(sess, it->second.mem);/&/; /^static ggml_backend_buffer_t ggml_backend_hexagon_reattach_buffer(.*{$/,/^}/ s/^    auto sess    = dev_ctx->try_session();/    ggml_hexagon_detached kept = it->second; g_hex_detached.erase(it); auto sess = dev_ctx->try_session(); if (sess) it = g_hex_detached.emplace(handle, kept).first;/'
 mutant any_buffer    's/ || ggml_backend_buffer_get_usage(buffer) == GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {/) {/'
 mutant not_finished  "/^static uint64_t ggml_backend_hexagon_detach_buffer(.*{\$/,/^}/ s/^    sbuf->sess->flush_sync();//"
 MUTANTS="$MUTANTS twice lost_handle any_buffer not_finished"
+block() { echo "/^struct ggml_hexagon_rpcmem_block {\$/,/^};/"; }
+mutant no_check      "$(block) s/^        ggml_hexagon_mem_check(size);//"
+mutant no_plan       's/^        ggml_hexagon_mem_check(real);//'
+mutant not_returned  's/^            g_hex_mem_used -= size;//'
+mutant no_mem_lock   "$(block) s/^ *std::lock_guard.*//"
+mutant raised        's/st.allowed = std::min(st.allowed, opt_mbuf_total);/st.allowed = opt_mbuf_total;/'
+mutant unknown_free  's/    if (!has_total || !has_avail) {/    if (!has_total || !has_avail) { st.allowed = SIZE_MAX;/'
+MUTANTS="$MUTANTS no_check no_plan not_returned no_mem_lock raised unknown_free"
+mutant phone_is_npu  's/^            m.code = 1;/            m.code = 0;/'
+mutant kept_pieces   's/^    for (auto & b : held) {/    for (auto \& b : held) { b.release(); continue;/'
+mutant old_record    's/ || s.substr(at + 1) != id) {/) {/'
+mutant no_sum        's/ || s.substr(sum + 5) != ggml_hexagon_hex(ggml_hexagon_fnv(s.data(), sum))//'
+mutant waits_forever 's/m->ended.wait_for(lock, limit + std::chrono::seconds(1), \(.*\));/(m->ended.wait(lock, \1), true);/'
+MUTANTS="$MUTANTS phone_is_npu kept_pieces old_record no_sum waits_forever"
 
 # every source with each checker, all at once
 SRCS="$G/ggml.c $G/ggml.cpp $G/ggml-alloc.c $G/ggml-backend.cpp $G/ggml-backend-meta.cpp $G/ggml-quants.c $G/ggml-threading.cpp $G/gguf.cpp
@@ -53,7 +67,7 @@ for v in ggml-hexagon $MUTANTS; do for s in address thread; do link $s $v & done
 
 # setarch -R: ThreadSanitizer does not start with some kernels' address randomization
 export GGML_HEXAGON_DMA64=0 GGML_HEXAGON_HOSTBUF=1 ASAN_OPTIONS=detect_leaks=0 TSAN_OPTIONS=halt_on_error=1
-run() { LD_LIBRARY_PATH="$OUT/lib" timeout 60 setarch "$(uname -m)" -R "$OUT/$1/$2" $3 > "$OUT/$1/$2.$3.txt" 2>&1; }
+run() { (cd "$OUT/$1" && exec env LD_LIBRARY_PATH="$OUT/lib" timeout 60 setarch "$(uname -m)" -R "$OUT/$1/$2" $3) > "$OUT/$1/$2.$3.txt" 2>&1; }
 bad=0
 good() { if run $1 ggml-hexagon $2 && grep -q "^ok " "$OUT/$1/ggml-hexagon.$2.txt"; then echo "ok   $2 ($1)"; else echo "FAIL $2 ($1)"; grep -E "FAIL|ERROR|WARNING|SUMMARY|ABORT|assert" "$OUT/$1/ggml-hexagon.$2.txt" | head -5; bad=1; fi; }
 noticed() { # checker, mutant, case: must fail, and not only by running out of time
@@ -67,5 +81,15 @@ for c in busy_buffer busy_backend busy_event; do noticed address no_count $c; do
 noticed address no_end after_shutdown; noticed address no_lock race_restart; noticed thread no_lock race_create
 for c in detach_keeps detach_once detach_failed_start detach_weights detach_pending; do good address $c; done
 noticed address twice detach_once; noticed address lost_handle detach_failed_start; noticed address any_buffer detach_weights; noticed address not_finished detach_pending
+for c in limit_exact limit_many limit_model limit_falls limit_unknown limit_detached limit_threads limit_session; do good address $c; done; good thread limit_threads
+G1=1073741824; M64=67108864 # 1 GiB is left; what the two settings make of it
+env_case() { export WANT=$1; shift; echo "     with ${*:-no setting}:"; for x in "$@"; do export "${x?}"; done; good address limit_env; [ -z "${GGML_HEXAGON_MBUF:-}" ] || case $GGML_HEXAGON_MBUF in ,,100G) noticed address raised limit_env ;; esac; unset GGML_HEXAGON_MBUF GGML_HEXAGON_MEM_RESERVE STATED; }
+env_case $G1; env_case $M64 GGML_HEXAGON_MBUF=,,64 STATED=1; env_case $G1 GGML_HEXAGON_MBUF=,,100G STATED=1; env_case $G1 GGML_HEXAGON_MBUF=,,0; env_case $G1 GGML_HEXAGON_MBUF=,,-5
+env_case $((G1 / 2)) GGML_HEXAGON_MEM_RESERVE=1536; env_case $G1 GGML_HEXAGON_MEM_RESERVE=1; env_case $G1 GGML_HEXAGON_MEM_RESERVE=0; env_case $G1 GGML_HEXAGON_MEM_RESERVE=-1G
+noticed address no_check limit_exact; noticed address no_check limit_many; noticed address no_plan limit_model; noticed address not_returned limit_many; noticed thread no_mem_lock limit_threads; noticed address unknown_free limit_unknown
+for c in window_sizes window_first_piece window_little_memory window_hang window_record window_warns; do good address $c; done; good thread window_hang
+grep -q "possible, but it may be much slower" "$OUT/address/ggml-hexagon.window_warns.txt" || { echo "FAIL no warning in the log"; bad=1; }
+export GGML_HEXAGON_VMEM=0; good address window_env_measure; for v in "2000 2097152000" "100G 3355443200"; do export GGML_HEXAGON_VMEM=${v% *} WANT=${v#* }; good address window_env; done; unset GGML_HEXAGON_VMEM
+noticed address phone_is_npu window_little_memory; noticed address kept_pieces window_sizes; noticed address old_record window_record; noticed address no_sum window_record; noticed address waits_forever window_hang
 [ $bad = 0 ] || exit 1
 echo "ALL LIFECYCLE TESTS PASSED"

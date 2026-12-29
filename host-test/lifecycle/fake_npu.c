@@ -18,30 +18,45 @@
 #define FD0 1000
 #define N 8192
 
-EXPORT int npu_allocated, npu_mapped, npu_sessions, npu_bad, npu_fail_mmap, npu_fail_stop, npu_stop_ms;
+EXPORT int npu_allocated, npu_mapped, npu_sessions, npu_bad, npu_fail_mmap, npu_fail_stop, npu_stop_ms, npu_alloc_calls;
+EXPORT long long npu_mem_total, npu_mem_avail, npu_steal; // if set, the file "meminfo" says so, less what is allocated here
 static pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
-static struct { void *p; int maps; } mem[N];
+static struct { void *p; int maps; size_t n; } mem[N];
 static struct queue { struct dspqueue_buffer b[64]; struct htp_opbatch_rsp r[64]; unsigned w, rd; } *last;
 #define LOCKED(x) do { pthread_mutex_lock(&mtx); x; pthread_mutex_unlock(&mtx); } while (0)
 
+EXPORT void npu_meminfo(void) { // the memory of the phone, as the backend reads it
+    if (!npu_mem_total) return;
+    long long a = npu_mem_avail;
+    for (int i = 0; i < N; i++) if (mem[i].p) a -= (long long) mem[i].n;
+    FILE *f = fopen("meminfo.new", "w"); if (!f) abort();
+    fprintf(f, "MemTotal: %14lld kB\nMemFree:  1 kB\nMemAvailable: %10lld kB\n", npu_mem_total / 1024, (a > 0 ? a : 0) / 1024);
+    fclose(f); if (rename("meminfo.new", "meminfo")) abort();
+}
 EXPORT void *rpcmem_alloc2(int heap, uint32_t fl, size_t n) {
     (void) heap; (void) fl;
     void *p = NULL;
+    LOCKED(npu_alloc_calls++);
     if (posix_memalign(&p, 4096, n)) return NULL;
     int i = 0;
-    LOCKED(while (i < N && mem[i].p) i++; if (i == N) abort(); mem[i].p = p; mem[i].maps = 0; npu_allocated++);
+    LOCKED(while (i < N && mem[i].p) i++; if (i == N) abort(); mem[i].p = p; mem[i].maps = 0; mem[i].n = n; npu_allocated++; npu_mem_avail -= npu_steal; npu_steal = 0; npu_meminfo());
     return p;
 }
 EXPORT void *rpcmem_alloc(int heap, uint32_t fl, int n) { return rpcmem_alloc2(heap, fl, (size_t) n); }
 EXPORT int rpcmem_to_fd(void *p) { int r = -1; LOCKED(for (int i = 0; i < N; i++) if (mem[i].p == p) { r = FD0 + i; break; }); return r; }
-EXPORT void rpcmem_free(void *p) { const int i = rpcmem_to_fd(p) - FD0; if (i < 0) { npu_bad++; return; } LOCKED(if (mem[i].maps) npu_bad++; mem[i].p = NULL; npu_allocated--); free(p); }
+EXPORT void rpcmem_free(void *p) { const int i = rpcmem_to_fd(p) - FD0; if (i < 0) { npu_bad++; return; } LOCKED(if (mem[i].maps) npu_bad++; mem[i].p = NULL; npu_allocated--; npu_meminfo()); free(p); }
+// npu_window, if set: what can be mapped at a time. npu_hang_at: the mapping with this number takes npu_hang_ms.
+EXPORT long long npu_window, npu_mapped_bytes; EXPORT int npu_hang_at, npu_hang_ms, npu_map_calls;
 EXPORT int fastrpc_mmap(int d, int fd, void *a, int o, size_t n, enum fastrpc_map_flags f) {
-    (void) d; (void) a; (void) o; (void) n; (void) f;
+    (void) d; (void) a; (void) o; (void) f;
+    int full = 0, hang = 0;
+    if (!npu_window && getenv("FAKE_WINDOW_MIB")) npu_window = atoll(getenv("FAKE_WINDOW_MIB")) << 20;
     if (npu_fail_mmap) return AEE_EFAILED;
-    LOCKED(if (mem[fd - FD0].maps++) npu_bad++; npu_mapped++);
-    return 0;
+    LOCKED(hang = ++npu_map_calls == npu_hang_at); if (hang) usleep(npu_hang_ms * 1000);
+    LOCKED(full = npu_window && npu_mapped_bytes + (long long) n > npu_window; if (!full) { if (mem[fd - FD0].maps++) npu_bad++; npu_mapped++; npu_mapped_bytes += (long long) n; });
+    return full ? AEE_ENOMEMORY : 0;
 }
-EXPORT int fastrpc_munmap(int d, int fd, void *a, size_t n) { (void) d; (void) a; (void) n; LOCKED(if (--mem[fd - FD0].maps) npu_bad++; npu_mapped--); return 0; }
+EXPORT int fastrpc_munmap(int d, int fd, void *a, size_t n) { (void) d; (void) a; LOCKED(npu_mapped_bytes -= (long long) n; if (--mem[fd - FD0].maps) npu_bad++; npu_mapped--); return 0; }
 
 EXPORT AEEResult dspqueue_create(int d, uint32_t fl, uint32_t rq, uint32_t rs, dspqueue_callback_t p, dspqueue_callback_t e, void *c, dspqueue_t *q) {
     (void) d; (void) fl; (void) rq; (void) rs; (void) p; (void) e; (void) c;

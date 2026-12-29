@@ -1,0 +1,219 @@
+Asks the NPU backend for everything the prompt device will hold there, as one, before the first buffer.
+Adds GET /api/npu-memory and --measure-npu-window. Needs ggml-hexagon-host-memory-limit.patch.
+MIT for the added files, Apache-2.0 for the changes to the engine, like the engine. Apply after bigmoe-linked-backends-only.patch.
+
+--- /dev/null
++++ b/core/src/engine/npu_memory.h
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: MIT
++// Added by Bestagon. Asks the NPU backend, before the first buffer, whether everything the session is about to put there fits.
++// The backend checks every buffer again when it is taken, so an estimate that is too low is not a way round the limit.
++#pragma once
++
++#include "bmoe/log.h"
++
++#include "ggml-backend.h"
++
++#include <algorithm>
++#include <cstdint>
++#include <string>
++
++namespace bmoe::detail {
++
++// True where the device has no such question (it is not Bestagon's NPU backend) or the answer is yes; otherwise `err` has the figures.
++inline bool npu_memory_fits(ggml_backend_dev_t dev, size_t bytes, size_t n_buffers, std::string & err) {
++    using fits_t = int (*)(size_t, size_t, size_t *, size_t *);
++    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
++    auto fits = reg ? (fits_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_hexagon_memory_fits") : nullptr;
++    size_t allowed = 0, used = 0;
++    const int answer = fits ? fits(bytes, n_buffers, &allowed, &used) : 1;
++    if (answer == 2) // more than one session can have mapped at a time
++        log_printf(LogLevel::Warn, "the plan for %s is larger than its window: possible, but it may be much slower", ggml_backend_dev_name(dev));
++    if (answer) return true;
++    err = std::string("NPU memory limit on ") + ggml_backend_dev_name(dev) + ": the plan needs " + std::to_string(bytes) + " bytes, used " +
++          std::to_string(used) + ", allowed " + std::to_string(allowed);
++    return false;
++}
++
++inline bool npu_memory_asked(ggml_backend_dev_t dev) {
++    ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
++    return reg && ggml_backend_reg_get_proc_address(reg, "ggml_backend_hexagon_memory_fits");
++}
++
++} // namespace bmoe::detail
+--- a/core/src/engine/prefill_path.cpp
++++ b/core/src/engine/prefill_path.cpp
+@@ -1,6 +1,7 @@
+ #include "prefill_path.h"
+ 
+ #include "compute_reservation.h"
++#include "npu_memory.h"
+ #include "bmoe/log.h"
+ 
+ #include "../moe/router_hook.h"
+@@ -128,8 +129,11 @@
+                                    "resident on the device");
+     }
+ 
+-    dev_ = std::make_unique<PrefillDevice>();
+     std::string perr;
++    if (!plan_fits(cfg, moe, layer_weights, dense_per_layer, hook.non_matrix_weights(), hook.captured_state_objects(), perr))
++        return fail(": " + perr);
++
++    dev_ = std::make_unique<PrefillDevice>();
+     if (!dev_->init(devs_[0], layer_weights, hook.non_matrix_weights(), perr)) return fail(": " + perr);
+     std::string state_where;
+     if (!dev_->init_state(devs_[0], hook.captured_state_objects(), state_where, perr)) return fail(": " + perr);
+@@ -144,6 +148,40 @@
+     return true;
+ }
+ 
++// What this path will hold on the device, asked for as one: the resident weights, the arena's two slots of layer matrices and its
++// other weights, the expert slots where they are held for the session, and the model state where it goes to the device's own memory.
++bool PrefillPath::plan_fits(const PrefillDeviceConfig & cfg,
++                            const MoeStreamConfig & moe,
++                            const std::vector<ggml_tensor *> & weights,
++                            const std::vector<std::vector<ggml_tensor *>> & dense_per_layer,
++                            const std::unordered_set<const ggml_tensor *> & non_matrix,
++                            const std::vector<ggml_tensor *> & states,
++                            std::string & err) const {
++    ggml_backend_dev_t dev = devs_[0];
++    if (!npu_memory_asked(dev)) return true;
++    ggml_backend_buffer_type_t buft = ggml_backend_dev_buffer_type(dev);
++    size_t total = 0, slot[2] = {0, 0}, proj[ExpertLayout::max_slots] = {};
++    for (const ggml_tensor * t : weights)
++        total += ggml_backend_buft_get_alloc_size(buft, t);
++    for (size_t il = 0; il < dense_per_layer.size(); ++il) {
++        size_t matrices = 0;
++        for (const ggml_tensor * t : dense_per_layer[il])
++            (non_matrix.count(t) ? total : matrices) += ggml_backend_buft_get_alloc_size(buft, t);
++        slot[il % 2] = std::max(slot[il % 2], matrices);
++    }
++    total += slot[0] + slot[1];
++    if (moe.enabled && !cfg.slots_on_demand)
++        for (const LayerExperts & l : arena_layers_)
++            for (int p = 0; l.bound && p < ExpertLayout::max_slots && l.proj[p].tensor; ++p)
++                proj[p] = std::max(proj[p], ggml_backend_buft_get_alloc_size(buft, l.proj[p].tensor));
++    for (size_t p : proj)
++        total += p * (size_t) std::max(cfg.slots, 1);
++    if (ggml_backend_dev_host_buffer_type(dev))
++        for (const ggml_tensor * t : states)
++            total += ggml_nbytes(t);
++    return npu_memory_fits(dev, total, total / (512u << 20) + 6, err);
++}
++
+ bool PrefillPath::open_arena(const PrefillDeviceConfig & cfg,
+                              const MoeStreamConfig & moe,
+                              const std::vector<std::vector<ggml_tensor *>> & dense_per_layer,
+--- a/core/src/engine/prefill_path.h
++++ b/core/src/engine/prefill_path.h
+@@ -92,6 +92,13 @@
+     uint64_t arena_routed_demand() const { return arena_ ? arena_->routed_demand() : 0; }
+ 
+ private:
++    bool plan_fits(const PrefillDeviceConfig & cfg,
++                   const MoeStreamConfig & moe,
++                   const std::vector<ggml_tensor *> & weights,
++                   const std::vector<std::vector<ggml_tensor *>> & dense_per_layer,
++                   const std::unordered_set<const ggml_tensor *> & non_matrix,
++                   const std::vector<ggml_tensor *> & states,
++                   std::string & err) const;
+     bool open_arena(const PrefillDeviceConfig & cfg,
+                     const MoeStreamConfig & moe,
+                     const std::vector<std::vector<ggml_tensor *>> & dense_per_layer,
+--- a/server/main.cpp
++++ b/server/main.cpp
+@@ -1,9 +1,11 @@
+ // bmoe-server: the engine behind the local web UI, and the application framework every UI of this
+ // project speaks to (docs/application-framework.md). Everything is in the library; this is the
+ // process around it.
++#include "npu_window.h"
+ #include "load_notice.h"
+ #include "server.h"
+ 
++#include <cstring>
+ #include <csignal>
+ 
+ namespace {
+@@ -26,5 +28,6 @@
+     std::signal(SIGTERM, on_stop_signal);
+     std::signal(SIGINT, on_stop_signal);
+ #endif
++    if (argc == 2 && std::strcmp(argv[1], "--measure-npu-window") == 0) return bmoe::server::npu_measure_command();
+     return bmoe::server::run(argc, argv);
+ }
+--- /dev/null
++++ b/server/npu_window.h
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: MIT
++// Added by Bestagon. The NPU's memory figures for GET /api/npu-memory, and the server's --measure-npu-window, which measures and ends.
++#pragma once
++
++#include "ggml-backend.h"
++
++#include <nlohmann/json.hpp>
++
++#include <cstdint>
++#include <cstdio>
++
++namespace bmoe::server {
++
++inline ggml_backend_dev_t npu_device() {
++    for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
++        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
++        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
++        if (reg && ggml_backend_reg_get_proc_address(reg, "ggml_backend_hexagon_window")) return dev;
++    }
++    return nullptr;
++}
++
++template <class F> F npu_function(ggml_backend_dev_t dev, const char * name) {
++    return (F) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), name);
++}
++
++// In bytes. `allowed` is the total, `used` included. `window` is per NPU session: more than that is possible and may be much slower.
++inline nlohmann::json npu_memory_json() {
++    ggml_backend_dev_t dev = npu_device();
++    if (!dev) return {{"available", false}};
++    size_t allowed = 0, used = 0;
++    int measured = 0;
++    npu_function<int (*)(size_t, size_t, size_t *, size_t *)>(dev, "ggml_backend_hexagon_memory_fits")(0, 0, &allowed, &used);
++    const size_t window = npu_function<size_t (*)(int *)>(dev, "ggml_backend_hexagon_window")(&measured);
++    return {{"available", true}, {"allowed", allowed}, {"used", used}, {"window", window}, {"window_measured", measured != 0}};
++}
++
++// Prints the record, for GGML_HEXAGON_VMEM_RECORD. The exit code is 0 if it was measured. A process of its own, so that ending it frees all.
++inline int npu_measure_command() {
++    ggml_backend_dev_t dev = npu_device();
++    if (!dev) {
++        std::fprintf(stderr, "no NPU backend\n");
++        return 3;
++    }
++    char record[1024];
++    const int rc = npu_function<int (*)(ggml_backend_dev_t, uint32_t, char *, size_t)>(dev, "ggml_backend_hexagon_measure_window")(dev, 0, record, sizeof record);
++    std::printf("%s\n", record);
++    std::fflush(stdout);
++    if (rc == 2) std::_Exit(rc); // a call may still hang in the driver
++    return rc;
++}
++
++} // namespace bmoe::server
+--- a/server/system_routes.cpp
++++ b/server/system_routes.cpp
+@@ -6,6 +6,7 @@
+ #include "access.h"
+ #include "decide_protocol.h"
+ #include "http_reply.h"
++#include "npu_window.h"
+ #include "param_keys.h"
+ #include "platform.h"
+ 
+@@ -50,6 +51,8 @@
+         send_json(res, info);
+     });
+ 
++    svr.Get("/api/npu-memory", [](const httplib::Request &, httplib::Response & res) { send_json(res, npu_memory_json()); });
++
+     svr.Get("/api/params", [&](const httplib::Request &, httplib::Response & res) {
+         // The plan in force, where there is one: which backend it keeps for a card two drive, and what
+         // it found against a device, in its own words (its `devices`).
