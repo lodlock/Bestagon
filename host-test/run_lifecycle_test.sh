@@ -44,16 +44,19 @@ mutant no_mem_lock   "$(block) s/^ *std::lock_guard.*//"
 mutant raised        's/opt_mbuf_total ? std::min(st.phone, opt_mbuf_total) : st.phone;/opt_mbuf_total ? opt_mbuf_total : st.phone;/'
 mutant unknown_free  's/    if (!has_total || !has_avail) {/&  st.phone = st.most = st.avail = SIZE_MAX \/ 2;/'
 mutant no_critical   's/ else if (st.avail < st.critical) {/ else if (false) {/'
-mutant jumps_over    's/taken < size \&\& st.avail - st.critical >= piece/taken < size/'
+mutant jumps_over    's/if (st.avail - st.critical >= piece) {/if (taken < size) {/'
+mutant no_pressure   's/if (st.avail - st.critical >= piece) {/if (taken < size \&\& st.avail - st.critical >= piece) {/'
 mutant keeps_pieces  's/^    for (void \* p : held.v) rpcmem_free(p);//'
 mutant at_once       's/^        if (now - gain > wait/        if (true/; s/} else if (now - gain > wait || /} else if (true || /'
-MUTANTS="$MUTANTS no_check no_plan not_returned no_mem_lock raised unknown_free no_critical jumps_over keeps_pieces at_once"
+MUTANTS="$MUTANTS no_check no_plan not_returned no_mem_lock raised unknown_free no_critical jumps_over no_pressure keeps_pieces at_once"
 mutant phone_is_npu  's/^            m.code = 1;/            m.code = 0;/'
 mutant kept_pieces   's/^    for (auto & b : held) {/    for (auto \& b : held) { b.release(); continue;/'
 mutant old_record    's/ || s.substr(at + 1) != id) {/) {/'
+mutant gives_up      's/if (piece > HEX_WINDOW_FINE) {/if (false) {/'
+mutant fine_window   's/^    const size_t size = std::max(total .*/    const size_t size = total > HEX_WINDOW_STEP ? total - HEX_WINDOW_STEP : 0;/'
 mutant no_sum        's/ || s.substr(sum + 5) != ggml_hexagon_hex(ggml_hexagon_fnv(s.data(), sum))//'
 mutant waits_forever 's/m->ended.wait_for(lock, limit + std::chrono::seconds(1), \(.*\));/(m->ended.wait(lock, \1), true);/'
-MUTANTS="$MUTANTS phone_is_npu kept_pieces old_record no_sum waits_forever"
+MUTANTS="$MUTANTS phone_is_npu kept_pieces gives_up fine_window old_record no_sum waits_forever"
 
 # every source with each checker, all at once
 SRCS="$G/ggml.c $G/ggml.cpp $G/ggml-alloc.c $G/ggml-backend.cpp $G/ggml-backend-meta.cpp $G/ggml-quants.c $G/ggml-threading.cpp $G/gguf.cpp
@@ -85,16 +88,16 @@ for c in busy_buffer busy_backend busy_event; do noticed address no_count $c; do
 noticed address no_end after_shutdown; noticed address no_lock race_restart; noticed thread no_lock race_create
 for c in detach_keeps detach_once detach_failed_start detach_weights detach_pending; do good address $c; done
 noticed address twice detach_once; noticed address lost_handle detach_failed_start; noticed address any_buffer detach_weights; noticed address not_finished detach_pending
-for c in limit_exact limit_many limit_model limit_falls limit_unknown limit_detached limit_threads limit_session room_slow room_part room_none room_falls room_never; do good address $c; done; good thread limit_threads; good thread room_none
+for c in limit_exact limit_many limit_model limit_falls limit_unknown limit_detached limit_threads limit_session room_slow room_part room_lazy room_none room_falls room_never; do good address $c; done; good thread limit_threads; good thread room_none
 G1=1073741824; M64=67108864 # 1 GiB is left; what the two settings make of it
 env_case() { export WANT=$1; shift; echo "     with ${*:-no setting}:"; for x in "$@"; do export "${x?}"; done; good address limit_env; [ -z "${GGML_HEXAGON_MBUF:-}" ] || case $GGML_HEXAGON_MBUF in ,,100G) noticed address raised limit_env ;; esac; unset GGML_HEXAGON_MBUF GGML_HEXAGON_MEM_RESERVE STATED KEEPS_MORE; }
 env_case $G1; env_case $M64 GGML_HEXAGON_MBUF=,,64 STATED=1; env_case $G1 GGML_HEXAGON_MBUF=,,100G STATED=1; env_case $G1 GGML_HEXAGON_MBUF=,,0; env_case $G1 GGML_HEXAGON_MBUF=,,-5
 env_case $((G1 / 2)) GGML_HEXAGON_MEM_RESERVE=1536; env_case 0 GGML_HEXAGON_MEM_RESERVE=3G KEEPS_MORE=1; env_case $G1 GGML_HEXAGON_MEM_RESERVE=1; env_case $G1 GGML_HEXAGON_MEM_RESERVE=0; env_case $G1 GGML_HEXAGON_MEM_RESERVE=-1G
 noticed address no_check limit_exact; noticed address no_check limit_many; noticed address no_plan limit_model; noticed address not_returned limit_many; noticed thread no_mem_lock limit_threads; noticed address unknown_free limit_unknown
-noticed address no_critical room_falls; noticed address jumps_over room_none; noticed address keeps_pieces room_none; noticed address at_once room_slow
-for c in window_sizes window_first_piece window_little_memory window_hang window_record window_warns; do good address $c; done; good thread window_hang
+noticed address no_critical room_falls; noticed address jumps_over room_none; noticed address no_pressure room_lazy; noticed address keeps_pieces room_none; noticed address at_once room_slow
+for c in window_sizes window_first_piece window_little_memory window_tight window_hang window_record window_warns; do good address $c; done; good thread window_hang
 grep -q "possible, but it may be much slower" "$OUT/address/ggml-hexagon.window_warns.txt" || { echo "FAIL no warning in the log"; bad=1; }
 export GGML_HEXAGON_VMEM=0; good address window_env_measure; for v in "2000 2097152000" "100G 3355443200"; do export GGML_HEXAGON_VMEM=${v% *} WANT=${v#* }; good address window_env; done; unset GGML_HEXAGON_VMEM
-noticed address phone_is_npu window_little_memory; noticed address kept_pieces window_sizes; noticed address old_record window_record; noticed address no_sum window_record; noticed address waits_forever window_hang
+noticed address phone_is_npu window_little_memory; noticed address kept_pieces window_sizes; noticed address gives_up window_tight; noticed address fine_window window_tight; noticed address old_record window_record; noticed address no_sum window_record; noticed address waits_forever window_hang
 [ $bad = 0 ] || exit 1
 echo "ALL LIFECYCLE TESTS PASSED"

@@ -125,14 +125,19 @@ A private experiment saves a chat to a file, closes the engine and restores it. 
 
 Version 4 checked the same day (PC only): the four main faults are solved on the engine side, and a chat of 12,448 tokens also continues exactly. Verdict: ready to be built into the app switched off, not for a release. The phone test must be repeated with visible answers; its answers were empty text. Open: after a failed restore the server refuses saves until a good restore or a new load. Not merged.
 
-### NPU memory limit and window: on the local branch `npu-memory-limit`, tested on the PC only (28 December)
+### NPU memory limit and window: on the local branch `npu-memory-limit`, two short phone checks without a model (28 December)
 
-- **Limit:** refused at once is only what the phone can never hold (all memory less a quarter for Android, at least 2 GiB). What is merely not free now is waited for: small pieces make Android close background apps, and it ends before less than a twentieth of the memory is free or when nothing comes back for 10 seconds. A tenth stays free afterwards. All shares are estimates. Callers can only make it stricter.
+- **Limit:** refused at once is only what the phone can never hold (all memory less a quarter for Android, at least 2 GiB). What is merely not free now is waited for: small pieces make Android close background apps, as many as needed, and it ends before less than a twentieth of the memory is free or when nothing comes back for 10 seconds. A tenth stays free afterwards. All shares are estimates. Callers can only make it stricter.
 - **Questions for programs:** `ggml_backend_hexagon_memory_fits` (no, now, after closing apps) and `_memory_state` (figures and the reason of the last refusal).
 - **Window** (what one session can have mapped at a time, 3,200 MiB assumed): only a warning, not a limit for the sum. As a limit it would refuse setups that have run: Qwen3.5 4B Q4_0 wholly on the NPU holds 3,626 MiB with `DMA64=0`, and YuE2's command-line program at full context has 5,376 MB of KV. That is its worst case; the app sizes the cache to the song.
 - **Measuring** the window on the device, within the memory limit and with a time limit; the result is a line of text that a program keeps and hands in again (`GGML_HEXAGON_VMEM_RECORD`). `GGML_HEXAGON_VMEM` can no longer raise the window.
-- BigMoE server: becomes `e5ef3379…` (built twice, same result), with `GET /api/npu-memory` and `--measure-npu-window`. No DSP library changes.
-- All desktop tests pass. No phone test; the check is prepared in `.local/memory-limit`. Not merged into `main`, not pushed.
+- BigMoE server: becomes `0c9e1330…` (built twice, same result), with `GET /api/npu-memory` and `--measure-npu-window`. No DSP library changes.
+- All desktop tests pass. Not merged into `main`, not pushed.
+- **First phone check (28 December, one SM8850 phone, server `e5ef3379…`, library `16c29230…`, `DMA64=0`, no model):** the driver maps 3,072 MiB and refuses 256 MiB more, twice the same; the assumed 3,200 MiB lies between. The record says 2,816, one step less on purpose, and the server accepts it. All memory came back.
+- **Fixed after that check:** measuring gave up when a 1 GiB piece did not fit in free memory (5.7 GB free: no value). It now goes on with 256 and 64 MiB; if memory still ends first, the record says `kind=at_least`, which cannot be handed in.
+- **Also fixed:** the wait stopped adding pressure once it held the size of the buffer. An Android that stops closing apps below the reserve would then always have led to a refusal. Found with a simulated phone.
+- **Second phone check (28 December, same phone, the code of server `0c9e1330…` in a small test program, no model):** 7.26 GB and 9.0 GB were taken although only 6.2 and 7.1 GB fitted at once. Android made room in 1.5 and 2.6 seconds, free memory never fell below 0.85 GB, all of it came back. Android starts closing apps at about 0.9 GB, just above the critical level (0.79 GB); without the second fix above these loads would have been refused. Mostly idle processes were closed, but five background services as well.
+- Not shown yet: the start from 4 to 5 GB free (the phone had 7.5 to 8.7), whether the loading app itself survives, a real model, more than 9 GB. Server `0c9e1330…` itself has not run on a phone.
 - Later, only if asked: when the window is full, the DSP drops every mapping that the batch does not use. Keeping a fixed part mapped could save time for large models. First measure on a phone what a mapping costs.
 
 ## Not done

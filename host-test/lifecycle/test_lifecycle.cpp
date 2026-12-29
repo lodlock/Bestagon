@@ -128,6 +128,9 @@ static void limit_unknown() { CHECK(works()); const size_t base = used(); npu_me
 // More than is free. Android closes apps: slowly, not enough, not at all, or another app takes even more. Never below the critical level.
 struct Android { std::atomic<bool> end{ false }; std::thread t; Android(long long step, int n) : t([=] { for (int i = 0; i < n && !end; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(60)); npu_give(step); } }) {} ~Android() { end = true; t.join(); } };
 static void room_slow() { CHECK(works()); const size_t base = used(); for (int i = 0; i < 2; i++) { phone(100 * M); CHECK(fits(1000 * M) == 2); { Android a(100 * M, 12); auto b = take(1000 * M); CHECK(b); CHECK(used() == base + 1000 * M); CHECK(npu_low >= GiB / 2); if (b) ggml_backend_buffer_free(b); } CHECK(used() == base && npu_allocated == 1); } }
+// Android closes an app only while less than 800 MiB are free, below the reserve: the pressure has to go on until there is room.
+static void room_lazy() { CHECK(works()); const size_t base = used(); phone(100 * M); std::atomic<bool> end{ false }; std::thread a([&] { for (int i = 0; i < 40 && !end; i++) { std::this_thread::sleep_for(std::chrono::milliseconds(60)); FILE * f = fopen("meminfo", "r"); long long t = 0, v = 0; if (f) { if (fscanf(f, "MemTotal: %lld kB MemFree: %*d kB MemAvailable: %lld", &t, &v) != 2) v = 0; fclose(f); } if (v && v * 1024 < 800 * (long long) M) npu_give(100 * M); } });
+    auto b = take(1000 * M); end = true; a.join(); CHECK(b); CHECK(npu_low >= GiB / 2); if (b) ggml_backend_buffer_free(b); CHECK(used() == base && npu_allocated == 1); }
 static void room_part() { CHECK(works()); const size_t base = used(); phone(100 * M); Android a(100 * M, 4); CHECK(!take(1000 * M)); CHECK(why(2)); CHECK(npu_low >= GiB / 2); CHECK(used() == base && npu_allocated == 1); }
 static void room_none() { CHECK(works()); const size_t base = used(); phone(100 * M); const size_t before = left(); const int calls = npu_alloc_calls; std::atomic<bool> end{ false }; const auto t = std::chrono::steady_clock::now();
     std::thread q([&] { while (!end) { const auto s = std::chrono::steady_clock::now(); state(); CHECK(std::chrono::steady_clock::now() - s < std::chrono::milliseconds(150)); std::this_thread::sleep_for(std::chrono::milliseconds(10)); } }); // the question does not wait
@@ -156,7 +159,11 @@ static void window_sizes() { CHECK(window(ASSUMED, 0));
     for (size_t mb : { 768, 900, 2048, 3000, 3400, 3584 }) { win(mb); CHECK(measure() == 0); const size_t w = mb / 256 * 256 - 256; CHECK(window(w * MB, 1)); CHECK(has(("window=" + std::to_string(w * MB) + ";kind=measured").c_str())); CHECK(clean()); }
     npu_window = 0; CHECK(measure() == 0); CHECK(window(3840 * MB, 1)); CHECK(clean()); CHECK(works()); CHECK(reset() == 0); CHECK(shut() == 0); CHECK(measure() == 4); }
 static void window_first_piece() { npu_window = (long long) (40 * MB); CHECK(measure() == 3); CHECK(has("kind=assumed")); CHECK(window(ASSUMED, 0)); CHECK(clean()); npu_fail_mmap = 1; CHECK(measure() == 3); npu_fail_mmap = 0; CHECK(window(ASSUMED, 0)); CHECK(clean()); CHECK(!use(rec)); CHECK(works()); }
-static void window_little_memory() { win(3000); phone(2000 * MB); CHECK(measure() == 1); CHECK(has("kind=assumed")); CHECK(window(ASSUMED, 0)); CHECK(clean()); CHECK(npu_mem_avail == (long long) (GiB + 2000 * MB)); phone(0); CHECK(measure() != 0); CHECK(window(ASSUMED, 0)); CHECK(clean()); }
+static void window_little_memory() { // phone memory ends first: only what was reached, and the window in use stays
+    win(3000); for (size_t mb : { 2000, 1100 }) { phone(mb * MB); const long long before = npu_mem_avail; const size_t w = (mb - 64) / 256 * 256 - 256; CHECK(measure() == 1); CHECK(has(("window=" + std::to_string(w * MB) + ";kind=at_least").c_str())); CHECK(window(ASSUMED, 0)); CHECK(!use(rec)); CHECK(window(ASSUMED, 0)); CHECK(clean()); CHECK(npu_mem_avail == before && npu_low >= GiB); }
+    for (size_t mb : { 600, 0 }) { phone(mb * MB); CHECK(measure() != 0); CHECK(has("kind=assumed")); CHECK(window(ASSUMED, 0)); CHECK(clean()); } }
+static void window_tight() { // the first large piece does not fit any more, smaller ones find the same window as with plenty
+    win(3200); CHECK(measure() == 0); const size_t w = 2816 * MB; CHECK(window(w, 1)); for (size_t mb : { 3300, 3400, 4000, 5000 }) { phone(mb * MB); CHECK(measure() == 0); CHECK(window(w, 1)); CHECK(npu_low >= GiB); CHECK(clean()); } }
 static void settle() { for (int i = 0; i < 200 && !clean(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100)); std::this_thread::sleep_for(std::chrono::milliseconds(200)); CHECK(clean()); }
 static void window_hang() { win(3000); npu_hang_at = 4; npu_hang_ms = 2100; // slow: this measurement ends by itself
     CHECK(measure(2000) == 2); CHECK(has("kind=assumed")); CHECK(window(ASSUMED, 0)); settle(); CHECK(works()); CHECK(reset() == 0);
@@ -184,8 +191,8 @@ int main(int, char ** v) {
     const struct { const char * n; void (*f)(); } cases[] = { { "waits_device", [] { waits(false); } }, { "waits_host", [] { waits(true); } },
 #define C(x) { #x, x }
         C(weights_thread), C(busy_buffer), C(busy_backend), C(busy_event), C(after_shutdown), C(cycles), C(stop_error), C(race_create), C(race_restart), C(detach_keeps), C(detach_once), C(detach_failed_start), C(detach_weights), C(detach_pending),
-        C(limit_exact), C(limit_many), C(limit_model), C(limit_falls), C(limit_unknown), C(limit_detached), C(limit_threads), C(limit_session), C(limit_env), C(room_slow), C(room_part), C(room_none), C(room_falls), C(room_never),
-        C(window_sizes), C(window_first_piece), C(window_little_memory), C(window_hang), C(window_record), C(window_warns), C(window_env), C(window_env_measure) };
+        C(limit_exact), C(limit_many), C(limit_model), C(limit_falls), C(limit_unknown), C(limit_detached), C(limit_threads), C(limit_session), C(limit_env), C(room_slow), C(room_part), C(room_lazy), C(room_none), C(room_falls), C(room_never),
+        C(window_sizes), C(window_first_piece), C(window_little_memory), C(window_tight), C(window_hang), C(window_record), C(window_warns), C(window_env), C(window_env_measure) };
     for (auto & c : cases) if (k == c.n) { c.f(); CHECK(npu_bad == 0); if (!bad) printf("ok   %s\n", c.n); fflush(stdout); _Exit(bad != 0); }
     printf("FAIL no case %s\n", v[1]); return 1;
 }

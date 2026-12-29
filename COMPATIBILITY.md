@@ -25,8 +25,8 @@ Applies when the DSP library comes from `build-dsp.sh`. The SDK-built library ha
 | HMX | on, after its own power vote. If the vote fails it says so and uses HVX |
 | Profiling | operation times work; PMU counters and ETM do not |
 | Reading a tensor, clearing a buffer | waits until the DSP has finished, as writing does. So this counts as using the session, which belongs to one thread at a time. Weights are the exception: any thread may read them |
-| Memory | one limit for everything the backend holds, detached buffers included: `README.md`, "Memory limit". **Not run on a phone** |
-| Window of a session | assumed, or measured on the device: `README.md`, "The NPU's window". `GGML_HEXAGON_VMEM` can only lower it. **Measuring has not run on a phone** |
+| Memory | one limit for everything the backend holds, detached buffers included: `README.md`, "Memory limit". Taking memory has run on one phone, in a small test program without a model |
+| Window of a session | assumed, or measured on the device: `README.md`, "The NPU's window". `GGML_HEXAGON_VMEM` can only lower it. Measuring has run on one phone with an earlier build |
 | End of the session | `ggml_backend_hexagon_shutdown()`. Free every backend, scheduler, buffer and event first: while one exists it returns `AEE_EITEMBUSY` and changes nothing. Afterwards creating one gives NULL, until `ggml_backend_hexagon_reinit()` |
 | New session without ending the process | `ggml_backend_hexagon_reset_session(dev)`, under the same condition; the next use starts the new session. This and `reinit` come from `ggml_backend_reg_get_proc_address()`. **Not run on a phone** |
 | Keeping a buffer meanwhile, without copying | `ggml_backend_hexagon_detach_buffer(buffer)` frees the buffer and gives a handle to its memory; `_reattach_buffer(dev, handle)` makes a new buffer of it and uses the handle up; `_free_detached_buffer(handle)` drops it. Only for plain data such as a KV cache: weights are refused, quantised factors and a graph's own results must not be kept this way. **Not run on a phone** |

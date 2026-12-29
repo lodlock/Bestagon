@@ -24,7 +24,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
  #include <AEEStdErr.h>
  #include <dspqueue.h>
  #include <rpcmem.h>
-@@ -90,6 +94,22 @@
+@@ -90,6 +94,23 @@
  int    opt_nhmx       = 1; // when set, enable HMX; when 0, use HVX only
  size_t opt_vtcm_size  = 0; // VTCM size override in bytes; 0 = auto-detect
  size_t opt_vmem       = HTP_OP_MAX_VMEM_DEFAULT;  // max available va space for buffer mappings
@@ -38,6 +38,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
 +    bool                    done = false; // the only fields that two threads use at the same time
 +    bool                    left = false; // nobody waits any more
 +    size_t                  size = 0;     // 0 = no value, and why says the reason
++    size_t                  least = 0;    // reached before phone memory ran out, 0 = not worth saying
 +    int                     code = 3;
 +    std::string             why;
 +    std::chrono::steady_clock::time_point until;
@@ -47,7 +48,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
  int    opt_etm        = 0;
  int    opt_verbose    = 0;
  int    opt_profile    = 0; // profiling mode (0-disabled, 1-basic, 2-pmu)
-@@ -334,6 +354,8 @@
+@@ -334,6 +355,8 @@
      uint32_t n_hmx       = 0;
      uint64_t vtcm_size   = 0;
      size_t   max_vmem    = 0;
@@ -56,7 +57,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
      uint32_t fence_seq   = 0;
  
      std::atomic<uint64_t> batch_req_seq{0};
-@@ -423,10 +445,27 @@
+@@ -423,10 +446,27 @@
  
      ggml_hexagon_session * session() {
          if (!sess) {
@@ -85,7 +86,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
  };
  
  struct ggml_backend_hexagon_buffer_type_context {
-@@ -439,6 +478,168 @@
+@@ -439,6 +479,168 @@
      std::string                           name;
  };
  
@@ -236,7 +237,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
 +            why = HEX_NOT_BACK;
 +        }
 +        if (why) break;
-+        if (taken < size && st.avail - st.critical >= piece) {
++        if (st.avail - st.critical >= piece) { // more than size if need be: Android may stop closing apps while less than the reserve is free
 +            void * p = rpcmem_alloc2(RPCMEM_HEAP_ID_SYSTEM, RPCMEM_DEFAULT_FLAGS, piece);
 +            if (!p) {
 +                why = HEX_DRIVER;
@@ -254,7 +255,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
  struct ggml_hexagon_rpcmem_block {
      uint8_t * base = nullptr;
      int       fd   = -1;
-@@ -486,10 +687,18 @@
+@@ -486,10 +688,18 @@
  
      std::unordered_set<ggml_hexagon_session *> clones;
  
@@ -275,7 +276,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
          }
          fd = rpcmem_to_fd(base);
          if (fd < 0) {
-@@ -497,11 +706,15 @@
+@@ -497,11 +707,15 @@
              throw std::runtime_error("ggml-hex: rpcmem_to_fd failed");
          }
          this->size = size;
@@ -291,7 +292,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
          }
      }
  };
-@@ -512,6 +725,7 @@
+@@ -512,6 +726,7 @@
      bool     mapped;
      bool     pinned;
      bool     extended;
@@ -299,7 +300,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
  
      const char * c_name() const { return sess->c_name(); }
      uint8_t *    base()   const { return mem ? mem->base : nullptr; }
-@@ -578,11 +792,22 @@
+@@ -578,11 +793,22 @@
                      (void *) base(), this->size(), fd(), (int) pinned);
          if (this->pinned) {
              mmap();
@@ -322,7 +323,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
          // The memory is freed when the shared_ptr refcount drops to 0.
          HEX_VERBOSE("ggml-hex: %s release ref on buffer: base %p size %zu fd %d\n", sess->c_name(),
                      (void *) base(), size(), fd());
-@@ -595,15 +820,7 @@
+@@ -595,15 +821,7 @@
          this->pinned   = pinned;
          this->extended = false;
  
@@ -339,7 +340,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
      }
  
      // Clone constructor for cross-session mapping
-@@ -1042,7 +1259,10 @@
+@@ -1042,7 +1260,10 @@
  static ggml_backend_buffer_t ggml_backend_hexagon_buffer_type_alloc_buffer(
              ggml_backend_buffer_type_t buffer_type, size_t size) {
      auto dev_ctx = static_cast<ggml_backend_hexagon_buffer_type_context *>(buffer_type->context)->dev_ctx;
@@ -351,7 +352,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
      if (size > sess->max_vmem) {
          GGML_LOG_ERROR("ggml-hex: %s buffer size %zu exceeds max_vmem %zu\n",
                         dev_ctx->c_name(), size, sess->max_vmem);
-@@ -1060,7 +1280,10 @@
+@@ -1060,7 +1281,10 @@
  static ggml_backend_buffer_t ggml_backend_hexagon_host_buffer_type_alloc_buffer(
              ggml_backend_buffer_type_t buffer_type, size_t size) {
      auto dev_ctx = static_cast<ggml_backend_hexagon_buffer_type_context *>(buffer_type->context)->dev_ctx;
@@ -363,7 +364,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
      if (size > sess->max_vmem) {
          GGML_LOG_ERROR("ggml-hex: %s host buffer size %zu exceeds max_vmem %zu\n",
                         dev_ctx->c_name(), size, sess->max_vmem);
-@@ -1254,6 +1477,19 @@
+@@ -1254,6 +1478,19 @@
          ggml_backend_buffer_type_t buft, struct ggml_tensor ** tensors, int n_tensors) {
      const ggml_backend_hexagon_alloc_buffer_n_plan_t plan = ggml_backend_hexagon_alloc_buffer_n_plan(buft, tensors, n_tensors);
  
@@ -383,7 +384,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
      std::vector<ggml_backend_buffer_t> buffers;
      buffers.reserve(plan.size());
  
-@@ -2348,33 +2584,157 @@
+@@ -2348,33 +2585,165 @@
      }
  }
  
@@ -391,17 +392,18 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
 -    // Allocate a bunch pinned buffers till failure.
 -    // This is kind of expensive but handy for figuring out exactly how much we can mmap on a specific device.
 -    // Typically we're going to allocate all/most of these buffers anyway for the model weights.
--
--    std::vector<ggml_hexagon_shared_buffer *> sbufs;
 +// ** the window: how much one session can have mapped at a time
+ 
+-    std::vector<ggml_hexagon_shared_buffer *> sbufs;
++static size_t ggml_hexagon_assumed_vmem() { return opt_arch >= 75 ? HTP_OP_MAX_VMEM_DEFAULT : (size_t) 3000 * 1024 * 1024; }
  
 -    const size_t MiB = 1024 * 1024;
 -    const size_t GiB = MiB  * 1024;
-+static size_t ggml_hexagon_assumed_vmem() { return opt_arch >= 75 ? HTP_OP_MAX_VMEM_DEFAULT : (size_t) 3000 * 1024 * 1024; }
- 
+-
 -    size_t vmem = 0;
 -    size_t step = 256u * MiB;
 +static const size_t HEX_WINDOW_STEP = 256ull * 1024 * 1024;
++static const size_t HEX_WINDOW_FINE = HEX_WINDOW_STEP / 4;                // the last pieces where little memory is free
 +static const size_t HEX_WINDOW_MIN  = 512ull * 1024 * 1024;              // less is no plausible measurement
 +static const size_t HEX_WINDOW_MAX  = 4096ull * 1024 * 1024 - HEX_WINDOW_STEP; // the chip has 32-bit addresses, and not all are free
 +
@@ -415,22 +417,20 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
 +static void ggml_hexagon_measure(int domain_id, ggml_hexagon_measurement & m) {
 +    std::vector<std::unique_ptr<ggml_hexagon_rpcmem_block>> held;
 +    size_t total = 0, piece = 4 * HEX_WINDOW_STEP;
-+    m.size = 0;
++    m.size = m.least = 0;
 +    m.code = 0;
 +    size_t free_at_start; // also kept, in case the phone's figure follows late
 +    {
 +        const ggml_hexagon_mem_state st = ggml_hexagon_mem_read();
 +        free_at_start = st.now() > st.used ? st.now() - st.used : 0;
 +    }
-+    while (total + HEX_WINDOW_STEP <= HEX_WINDOW_MAX + HEX_WINDOW_STEP) {
++    while (total < HEX_WINDOW_MAX + HEX_WINDOW_STEP) {
 +        if (std::chrono::steady_clock::now() >= m.until) {
 +            m.code = 2;
 +            m.why  = "time limit";
 +            break;
 +        }
-+        if (total + piece > HEX_WINDOW_MAX + HEX_WINDOW_STEP) {
-+            piece = HEX_WINDOW_STEP;
-+        }
++        while (total + piece > HEX_WINDOW_MAX + HEX_WINDOW_STEP) piece /= 4;
 +        std::unique_ptr<ggml_hexagon_rpcmem_block> b;
 +        try {
 +            if (total + piece > free_at_start) {
@@ -438,12 +438,16 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
 +            }
 +            b = std::make_unique<ggml_hexagon_rpcmem_block>(piece, false);
 +        } catch (const std::exception & exc) {
++            if (piece > HEX_WINDOW_FINE) { // a smaller piece may still fit
++                piece /= 4;
++                continue;
++            }
 +            m.code = 1;
 +            m.why  = std::string("not enough phone memory to measure: ") + exc.what();
 +            break;
 +        }
 +        if (fastrpc_mmap(domain_id, b->fd, (void *) b->base, 0, b->size, FASTRPC_MAP_FD) != 0) {
-+            if (piece == HEX_WINDOW_STEP) break; // found
++            if (piece <= HEX_WINDOW_STEP) break; // found
 +            piece = HEX_WINDOW_STEP;
 +            continue;
 +        }
@@ -455,8 +459,13 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
 +            GGML_LOG_WARN("ggml-hex: a piece of the measurement could not be unmapped\n");
 +        }
 +    }
++    // In whole steps, so that the size of the last pieces makes no difference, and one step less, for the session's own mappings
++    const size_t size = std::max(total / HEX_WINDOW_STEP, (size_t) 1) * HEX_WINDOW_STEP - HEX_WINDOW_STEP;
++    if (m.code == 1 && size >= HEX_WINDOW_MIN) {
++        m.least = size;
++    }
 +    if (m.code == 0) {
-+        m.size = total > HEX_WINDOW_STEP ? total - HEX_WINDOW_STEP : 0; // one step less, for the session's own mappings
++        m.size = size;
 +        if (m.size < HEX_WINDOW_MIN) {
 +            m.code = 3;
 +            m.why  = "the driver mapped only " + std::to_string(total) + " bytes";
@@ -520,11 +529,11 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
 +
 +static const char * HEX_RECORD = "bestagon-npu-window-1;";
 +
-+static std::string ggml_hexagon_record(size_t size, bool measured) {
++static std::string ggml_hexagon_record(size_t size, const char * kind) {
 +    char date[32] = "unknown";
 +    const time_t now = time(nullptr);
 +    if (const struct tm * t = gmtime(&now)) strftime(date, sizeof(date), "%Y-%m-%dT%H:%M:%SZ", t);
-+    const std::string s = HEX_RECORD + ("window=" + std::to_string(size)) + ";kind=" + (measured ? "measured" : "assumed") + ";date=" + date + ";" + ggml_hexagon_identity();
++    const std::string s = HEX_RECORD + ("window=" + std::to_string(size)) + ";kind=" + kind + ";date=" + date + ";" + ggml_hexagon_identity();
 +    return s + ";sum=" + ggml_hexagon_hex(ggml_hexagon_fnv(s.data(), s.size()));
 +}
 +
@@ -562,7 +571,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
  }
  
  void ggml_hexagon_session::allocate(const ggml_hexagon_device_config & config) noexcept(false) {
-@@ -2623,9 +2983,20 @@
+@@ -2623,9 +2992,20 @@
          this->mdev_fence_slot = this->alloc_fence(this->mdev.count);
      }
  
@@ -579,14 +588,14 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
 +        ggml_hexagon_measure(this->domain_id, m);
 +        ggml_hexagon_set_window(m.size ? m.size : ggml_hexagon_assumed_vmem(), m.size != 0);
 +        if (m.size) {
-+            GGML_LOG_INFO("ggml-hex: %s window measured. Record: %s\n", this->c_name(), ggml_hexagon_record(m.size, true).c_str());
++            GGML_LOG_INFO("ggml-hex: %s window measured. Record: %s\n", this->c_name(), ggml_hexagon_record(m.size, "measured").c_str());
 +        } else {
 +            GGML_LOG_WARN("ggml-hex: %s window not measured, %s. Assumed: %zu bytes\n", this->c_name(), m.why.c_str(), opt_vmem);
 +        }
      }
      const size_t shm_size = this->shm_buf->size();
      this->max_vmem = (opt_vmem > shm_size) ? (opt_vmem - shm_size) : opt_vmem;
-@@ -3177,7 +3548,10 @@
+@@ -3177,7 +3557,10 @@
  
  static ggml_backend_event_t ggml_backend_hexagon_device_event_new(ggml_backend_dev_t dev) {
      auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(dev->context);
@@ -598,7 +607,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
  
      ggml_hexagon_event * hex_event = new ggml_hexagon_event();
      hex_event->fence_sess   = sess;
-@@ -3353,7 +3727,10 @@
+@@ -3353,7 +3736,10 @@
  
  static ggml_backend_t ggml_backend_hexagon_device_init(ggml_backend_dev_t dev, const char * params) {
      auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(dev->context);
@@ -610,7 +619,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
  
      return new ggml_backend{
          /* .guid      = */ ggml_backend_hexagon_guid(),
-@@ -3378,8 +3755,15 @@
+@@ -3378,8 +3764,15 @@
  }
  
  static void ggml_backend_hexagon_device_get_memory(ggml_backend_dev_t dev, size_t * free, size_t * total) {
@@ -628,7 +637,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
  
      GGML_UNUSED(dev);
  }
-@@ -3423,7 +3807,13 @@
+@@ -3423,7 +3816,13 @@
  // Support must depend only on static tensor properties (shape, type, strides).
  static bool ggml_backend_hexagon_device_supports_op(ggml_backend_dev_t dev, const struct ggml_tensor * op) {
      auto dev_ctx = static_cast<ggml_backend_hexagon_device_context *>(dev->context);
@@ -643,7 +652,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
  
      // reject ops that match the filter
      if (opt_opfilter && std::regex_match(ggml_op_desc(op), *opt_opfilter)) {
-@@ -3676,8 +4066,122 @@
+@@ -3676,8 +4075,125 @@
  
  static int ggml_backend_hexagon_shutdown(void);
  
@@ -692,7 +701,8 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
 +
 +// Measures the window now, uses it for the sessions that start from now on, and writes its record. No session may exist.
 +// Returns 0 = measured, 1 = too little phone memory, 2 = time limit, 3 = the driver refused, 4 = the NPU is in use, 5 = record_size below 1024.
-+// Without a measurement the record says "assumed" and the window stays as it was. If the driver itself hangs, this returns all the same;
++// Without a measurement the window stays as it was. The record then says "assumed", or, if phone memory ran out first, "at_least" and
++// what was reached. Neither can be handed in: measure again when more memory is free. If the driver itself hangs, this returns all the same;
 +// the memory of the pieces and every new session then wait for the driver, and only the end of the process is a sure way out.
 +static int ggml_backend_hexagon_measure_window(ggml_backend_dev_t dev, uint32_t timeout_ms, char * record, size_t record_size) {
 +    if (!dev || !record || record_size < 1024) {
@@ -701,7 +711,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
 +    auto m = std::make_shared<ggml_hexagon_measurement>();
 +    {
 +        if (ggml_hexagon_has_session(dev) || g_hex_measuring.exchange(true)) {
-+            snprintf(record, record_size, "%s", ggml_hexagon_record(ggml_hexagon_assumed_vmem(), false).c_str());
++            snprintf(record, record_size, "%s", ggml_hexagon_record(ggml_hexagon_assumed_vmem(), "assumed").c_str());
 +            return 4;
 +        }
 +    }
@@ -744,7 +754,9 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
 +    } else {
 +        GGML_LOG_WARN("ggml-hex: window not measured, %s\n", done ? m->why.c_str() : "the driver does not answer");
 +    }
-+    snprintf(record, record_size, "%s", ggml_hexagon_record(size ? size : ggml_hexagon_assumed_vmem(), size != 0).c_str());
++    const size_t least = done ? m->least : 0;
++    snprintf(record, record_size, "%s", (size ? ggml_hexagon_record(size, "measured") : least ? ggml_hexagon_record(least, "at_least") :
++                                         ggml_hexagon_record(ggml_hexagon_assumed_vmem(), "assumed")).c_str());
 +    if (done) end();
 +    return done ? m->code : 2;
 +}
@@ -766,7 +778,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
      if (strcmp(name, "ggml_backend_split_buffer_type") == 0) {
          return (void *) ggml_backend_hexagon_split_buffer_type;
      }
-@@ -3872,7 +4376,9 @@
+@@ -3872,7 +4388,9 @@
      if (str_wait) opt_wait_limit = atoi(str_wait);
      const char * str_arch     = getenv("GGML_HEXAGON_ARCH");
      const char * str_vmem     = getenv("GGML_HEXAGON_VMEM");
@@ -776,7 +788,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
      const char * str_optrace  = getenv("GGML_HEXAGON_OPTRACE");
      const char * str_hostbuf  = getenv("GGML_HEXAGON_HOSTBUF");
      const char * str_dma64    = getenv("GGML_HEXAGON_DMA64");
-@@ -3907,8 +4413,6 @@
+@@ -3907,8 +4425,6 @@
  
      size_t MiB = 1024 * 1024;
  
@@ -785,7 +797,7 @@ A refusal is an ordinary error: no buffer, no backend, and the reason in ggml's 
      opt_dma64 = opt_arch > 79 && (!str_dma64 || atoi(str_dma64) != 0);
  
      auto RE_ICASE = std::regex_constants::icase;
-@@ -3963,7 +4467,18 @@
+@@ -3963,7 +4479,18 @@
              p = comma + 1;
          }
      }

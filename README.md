@@ -83,7 +83,7 @@ The driver cannot be asked for the window. Without a measurement it is **assumed
 
 ```c
 // Measures now, before the first use of the NPU or after ggml_backend_hexagon_reset_session. record needs 1024 bytes. timeout_ms 0 = 30 seconds.
-// 0 = measured, 1 = too little phone memory, 2 = time limit, 3 = the driver refused, 4 = the NPU is in use, 5 = record too small.
+// 0 = measured, 1 = too little phone memory (the record may say kind=at_least with the size that was reached), 2 = time limit, 3 = the driver refused, 4 = the NPU is in use, 5 = record too small.
 int ggml_backend_hexagon_measure_window(ggml_backend_dev_t dev, uint32_t timeout_ms, char * record, size_t record_size);
 // Uses a kept record, before the first use of the NPU. 1 = used, 0 = ignored, with the reason in the log.
 int ggml_backend_hexagon_use_window_record(ggml_backend_dev_t dev, const char * record);
@@ -94,7 +94,7 @@ int ggml_backend_hexagon_use_window_record(ggml_backend_dev_t dev, const char * 
 - **If the driver hangs,** the function returns after its time limit, but memory and NPU stay taken until the driver answers. Measuring in a process of its own avoids this.
 - `GGML_HEXAGON_VMEM` can lower the window, not raise it. `0` measures at the first session and writes the record to the log.
 
-**The memory limit and the measurement are tested on the desktop with a fake driver, not on a phone.**
+**Tested on the desktop with a fake driver.** On one SM8850 phone an earlier build measured the window twice with the same result. On the same phone a small test program with this code took 9 GB where 7.1 GB were free to take: Android closed background apps in time. A real model of that size has not been tried.
 
 ## BigMoeOnEdge server
 
@@ -107,7 +107,7 @@ bash bigmoe/build.sh ~/bestagon-tools out/bigmoe
 
 The output is `libbestagon-bigmoe-server.so` (a program, named so that Android installs it), `libbestagon-bigmoe-htp-v81.so`, `manifest.json`, `SHA256SUMS` and the licences. The script fails if the hashes differ from `bigmoe/SHA256SUMS`.
 The two files belong together and to nothing else. The memory limit above is in the server too: it asks with its whole plan for the NPU before the first buffer and says in the load error what it needed and what is possible.
-`GET /api/npu-memory` gives the figures at any time (`used`, `now`, `most`, `window` in bytes, `window_measured`, `last_refusal`), before a model is loaded too. With `?bytes=N` it also says whether N more fit: `now`, `after_closing_apps` or `no`. `--measure-npu-window` as the only argument measures the window, prints the record and ends; the exit code is 0 if it was measured. Start the server with `GGML_HEXAGON_DMA64=0`, and with `ADSP_LIBRARY_PATH` set to the folder of the library. It needs an armv8.7 processor with i8mm.
+`GET /api/npu-memory` gives the figures at any time (`used`, `now`, `most`, `window` in bytes, `window_measured`, `last_refusal`), before a model is loaded too. With `?bytes=N` it also says whether N more fit: `now`, `after_closing_apps` or `no`. `--measure-npu-window` as the only argument measures the window, prints the record and ends; the exit code is 0 if it was measured. With little free memory the record can say `kind=at_least`: the window is that large or larger. It cannot be handed in. Start the server with `GGML_HEXAGON_DMA64=0`, and with `ADSP_LIBRARY_PATH` set to the folder of the library. It needs an armv8.7 processor with i8mm.
 If the NPU does not answer for 120 seconds the server ends itself; `GGML_HEXAGON_WAIT_LIMIT` changes that (seconds, 0 = never).
 Unlike upstream, the extra transform (FWHT) for Q6_K, Q8_0 and F8_E4M3 weights is off by default: with it `test-backend-ops` failed for Q6_K and Q8_0 on a phone, without it both passed. `GGML_HEXAGON_MM_FWHT=1` turns it on.
 `GGML_HEXAGON_WEIGHT_REFRESH=1` is for finding faults only: the DSP reads every weight anew in every batch, which is slow. It is off by default.
