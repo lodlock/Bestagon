@@ -9,7 +9,7 @@ A living file: update it with the work that changes the state. The rules are in 
 **What works**
 
 - The DSP library for ggml: 16 variants, hashes in `builds.txt`. Phone runs so far are for older hashes, see `VALIDATION.md`.
-- The BigMoeOnEdge pair for an app: `bigmoe/build.sh`, hashes in `bigmoe/SHA256SUMS`. Library `0bcea1e6…` and the server before this one (`722e3df4…`) ran on one phone on 29 December: chat, saving and restoring are right, but YuE2 with that ggml made a wrong song. **Fixed on the PC, not yet run on a phone:** server `723511a2…`; the library is the same.
+- The BigMoeOnEdge pair for an app: `bigmoe/build.sh`, hashes in `bigmoe/SHA256SUMS`. Library `0bcea1e6…` and the server before this one (`722e3df4…`) ran on one phone on 29 December: chat, saving and restoring are right, but YuE2 with that ggml made a wrong song. **Corrected, and the song is right on the phone** (one song, "The wrong song"): server `723511a2…`, which has not run on a phone itself; the library is the same. Songs are fast enough only with `--max-seq` set ("Why the song is slow").
 - Settings for Qwen3.6-35B-A3B on the NPU: `GGML_HEXAGON_MM_SELECT=2`, `GGML_HEXAGON_FA_SELECT=2`, `GGML_HEXAGON_DMA64=0`.
 
 **Known faults and limits**
@@ -23,7 +23,7 @@ A living file: update it with the work that changes the state. The rules are in 
 - The memory limits are estimates. A load that has to wait can close other apps' background services, and can now and then be refused by bad luck: Android starts to close apps just above the critical level.
 - The server's library keeps memory mapped on the DSP side when a session stops (`MMAP_CLEANUP=0`). Ending the server's process is the safe way to free the NPU.
 
-**Open, without a phone:** report the LLVM fault upstream (the owner decides). **Open, with a phone:** a song with the corrected server's ggml, right and how fast; a cache size for `--cache-mb` that leaves enough memory; a load of 9 GB from 4 to 5 GB free, and whether the loading app survives; the 16 new libraries; YuE2 with the new library and the changed shutdown.
+**Open, without a phone:** report the LLVM fault upstream (the owner decides). **Open, with a phone:** the corrected server itself; a cache size for `--cache-mb` that leaves enough memory; a load of 9 GB from 4 to 5 GB free, and whether the loading app survives; the 16 new libraries; YuE2 with the new library and the changed shutdown.
 
 **Build and test on GitHub**
 
@@ -166,15 +166,26 @@ Qwen3.6-35B-A3B, 16,384 tokens of context, `MM_SELECT=2`, `FA_SELECT=2`, `DMA64=
 - **Failed, first load:** `--cache-mb auto` made a 5.0 GB cache; free memory fell to 0.6 GB in the start check and the test's stop rule (0.7 GB) ended the server.
 - No system or app process restarted; the battery stayed at 31 °C or below.
 
-### The wrong song: cause and correction (29 December, PC only)
+### The wrong song: cause and correction (29 December)
 
 - **Cause, in ggml's code, not in Bestagon's patches:** this ggml puts a weight into the NPU's tiles while it is loaded; YuE2's older ggml did that only for weights the NPU multiplies with. YuE2 multiplies with 32,770 rows of its output layer, as a view. The NPU refuses that, so the CPU gets a copy of the rows, and `get_tensor` did not see that the memory behind a view is tiled.
 - **Shown with the model's own output layer** on ggml's stub driver: of the 55.1 MB of those rows, 54.8 MB came back wrong; with `ggml-hexagon-host-weight-rows.patch` not one byte differs.
 - **Also corrected there:** the NPU accepted rows of F16, BF16 and F32 weights and would have read tiles as rows; a read that starts or ends inside a row wrote past its end; Q6_K came back with an error of 0.4%.
 - **Test:** `bash bigmoe/test-weight-rows.sh <ggml> <output>`, ten weight types, with the address checker; without the patch it fails 111 times. The whole `yue-synth` ran on a simulated NPU, which computes nothing, with that checker: no error, and no other tiled weight is used through a view.
-- **Cost:** turning the rows back takes 35 ms per step on the PC with four threads (one thread 142 ms, the wrong plain copy 4 ms). On a phone it will be more; not measured. YuE2-Android's `yue2-lm-head-window.patch` avoids it: it loads these rows as a weight of their own, which the NPU multiplies with. It does so only when no score has to be written.
-- **Not explained:** 613 ms per step against 333 ms with the older library. The wrong copy was not slower than the old one. Most likely the `baseline` cache maintenance with a large KV cache; not measured.
+- **Cost:** turning the rows back takes 35 ms per step on the PC with four threads (one thread 142 ms, the wrong plain copy 4 ms). On the phone a step became about 105 ms longer, see below. YuE2-Android's `yue2-lm-head-window.patch` avoids it: it loads these rows as a weight of their own, which the NPU multiplies with. It does so only when no score has to be written.
+- 613 ms per step against 333 ms with the older library: see "Why the song is slow".
+- **On the phone** (29 December, the same SM8850 phone, model, request and seeds as before; yue2.cpp's `yue-synth` with the corrected ggml, library `0bcea1e6…`): the first 28 of 250 music tokens equal the CPU's (before: 0; older library: 5), then the songs part, as with the older library. 219 different values; the CPU has 230, the wrong song had 73. One run, not listened to by the agent.
+- **Speed there:** 194 s for 10 seconds of music, 718 ms per token step (before the correction 613, older library 333). Lowest free memory 1.29 GB, battery at most 26.4 °C, the stop rule was not needed. Android closed about a dozen background processes and restarted two; the app in use kept running.
 - Server `723511a2…`, two builds with the same result; library unchanged. All engine tests and the checks of `AGENTS.md` pass.
+
+### Why the song is slow (29 December, counted on the PC, confirmed on the phone)
+
+- **Cause, by count:** every tensor of a batch is refreshed in the DSP's cache before and after the batch. yue2.cpp by default makes a KV cache for its whole context of 24,576 positions (5,376 MB), and the tensors that write to it cover all of it at every step. Counted with the real model on the simulated NPU, for one token step, before and after together: `baseline`, the pair's library, 20.8 GB; `merge`, the older library, 10.8 GB. The batches and the KV cache are the same with the older ggml.
+- **Fits the phone times:** if the 280 ms between the two libraries are only this, a 64-byte line costs 1.7 ns, the refreshing is about 579 of 613 ms and 299 of 333 ms, and the rest is 34 ms in both. The correction of the wrong song adds about 105 ms (718 ms).
+- **Remedy without a new library:** `yue-synth --max-seq 4096` gives a KV cache of 896 MB and a sixth of the refreshing (3.5 GB per step). On the simulated NPU the 25 tokens of a one-second song are the same with 24,576, 4,096 and 1,024 positions. The app YuE2-Android already sets its own size.
+- **Confirmed on the phone** (the same phone, files, request and seeds; only `--max-seq 4096` added): 253 ms per step instead of 718, 72 s instead of 194 s for 10 seconds of music. All 250 tokens equal those of the run before. The difference gives 1.6 ns per line, close to the 1.7 ns above. Lowest free memory 5.1 GB instead of 1.3, battery at most 26.1 °C. One run; the DSP's own time for the refreshing was not measured.
+- **Limit:** prompt and song must fit in the positions. Songs near the 4,096 limit were not tried.
+- **Further options, not started:** `merge` for the pair (half the refreshing again; a new library that needs its own phone validation), and loading only the needed rows of the LM head (saves about 105 ms; YuE2-Android has a patch, not for songs with a written score).
 
 ### One pair for chat and music: suspend, memory limit, sine (29 December, PC only)
 
