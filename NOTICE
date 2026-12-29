@@ -6,7 +6,7 @@ Copyright (c) 2026 lodlock. MIT License, see LICENSE. Exceptions and third-party
 - LLVM compiler-rt builtins linked into the DSP library (Apache-2.0 WITH LLVM-exception; the exception
   waives attribution for object code produced by the compiler and its runtime). bigmoe/ compiles them from LLVM's source.
 - bigmoe/ builds a server for Android from two other projects, which it downloads and changes: BigMoeOnEdge v0.59.0
-  (https://github.com/Helldez/BigMoeOnEdge, Apache-2.0) with bigmoe/patches/bigmoe-linked-backends-only.patch, and its llama.cpp
+  (https://github.com/Helldez/BigMoeOnEdge, Apache-2.0) with the bigmoe-*.patch files in bigmoe/patches/, and its llama.cpp
   (https://github.com/Helldez/llama.cpp, MIT) with the ggml-hexagon patches in bigmoe/patches/ and patches/. Neither is part of this
   repository, apart from the lines the patches quote. Their licences and those of what they contain are copied next to the built files.
 - patches/llvm-hexagon-qfp-restore.patch changes LLVM (https://github.com/llvm/llvm-project, commit

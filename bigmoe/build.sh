@@ -41,16 +41,17 @@ fetch "$ENGINE_REPO" "$ENGINE_COMMIT" "$W/engine" & a=$!; fetch "$LLAMA_REPO" "$
 cp -r "$W/llama/ggml" "$W/ggml-clean"
 rm -rf "$W/engine/third_party/llama.cpp"; ln -s "$W/llama" "$W/engine/third_party/llama.cpp"
 apply() { tr -d '\r' < "$1" | patch -d "$2" -p1 --forward --batch --quiet --no-backup-if-mismatch --fuzz=0; }
-HOST="$B/patches/ggml-hexagon-host-open.patch $HERE/patches/ggml-hexagon-shutdown.patch"
+SIN=$HERE/validation/ggml-hexagon-sin.patch   # YuE2's sine operation, last in the list of operations: host and library must both have it
+HOST="$SIN $B/patches/ggml-hexagon-host-open.patch $HERE/patches/ggml-hexagon-shutdown.patch"
 for n in weights name wait-limit read-wait mm-defaults memory-limit; do HOST="$HOST $B/patches/ggml-hexagon-host-$n.patch"; done
 for p in $HOST; do apply "$p" "$W/llama/ggml"; done
-ENGINE="$B/patches/bigmoe-linked-backends-only.patch $B/patches/bigmoe-npu-memory-plan.patch"
+ENGINE="$B/patches/bigmoe-linked-backends-only.patch $B/patches/bigmoe-npu-memory-plan.patch $B/patches/bigmoe-suspend.patch"
 for p in $ENGINE; do apply "$p" "$W/engine"; done
 
 step "DSP library"
 sh "$B/build-runtime.sh" "$W/runtime.a"
-# MMAP_CLEANUP=0: this is the library that has run on a phone
-SYNC_EXP=baseline MMAP_CLEANUP=0 ARCH=v81 GGML_DIR=$W/ggml-clean EXTRA_PATCHES= LATE_PATCHES=$B/patches/ggml-hexagon-open-peek.patch \
+# MMAP_CLEANUP=0: apart from the sine operation this is the library that has run on a phone
+SYNC_EXP=baseline MMAP_CLEANUP=0 ARCH=v81 GGML_DIR=$W/ggml-clean EXTRA_PATCHES=$SIN LATE_PATCHES=$B/patches/ggml-hexagon-open-peek.patch \
     LIB_PREFIX=$P RUNTIME=$W/runtime.a OUT=$W/dsp sh "$HERE/build-dsp.sh"
 cp "$W/dsp/${P}v81.so" "$OUT/"
 

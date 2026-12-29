@@ -130,6 +130,7 @@ The attribute block of 256 bytes is opaque, as in lightforge; no field is read o
 
 It uses the same declarations and shim as the library above, with a newer ggml-hexagon. The DSP library contains no ready-made object code: the seven runtime functions it needs are compiled from LLVM's source.
 **One ready-made package is still read:** the picolibc C headers of the qualcomm/toolchain_for_hexagon release (question 9). They are open source, and no compiled file of that package goes into the output.
+`bigmoe-suspend.patch` was written for this project against the engine's and llama.cpp's public functions; its file format (`third_party/bckp_v1` in the patched engine) is our own, under MIT, the rest under Apache-2.0 like the engine.
 The patch `ggml-hexagon-open-peek.patch` exists because no open source gives the value of `QURT_ETIMEDOUT`; the value was not guessed.
 The open points at the top apply to these files too. The script builds them; whether to pass them on is the decision of whoever runs it.
 

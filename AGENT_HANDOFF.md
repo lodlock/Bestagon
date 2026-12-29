@@ -1,6 +1,6 @@
 # Bestagon: current state
 
-A living file: update it with the work that changes the state. The rules are in [AGENTS.md](AGENTS.md), what has been tested is in [VALIDATION.md](VALIDATION.md). State: 28 December 2026.
+A living file: update it with the work that changes the state. The rules are in [AGENTS.md](AGENTS.md), what has been tested is in [VALIDATION.md](VALIDATION.md). State: 29 December 2026.
 
 ## Start here: working with only what is on GitHub
 
@@ -9,7 +9,7 @@ A living file: update it with the work that changes the state. The rules are in 
 **What works**
 
 - The DSP library for ggml: 16 variants, hashes in `builds.txt`. Phone runs so far are for older hashes, see `VALIDATION.md`.
-- The BigMoeOnEdge pair for an app: `bigmoe/build.sh`, hashes in `bigmoe/SHA256SUMS`. The library `16c29230…` has run on one phone. The server `0c9e1330…` has not; its memory code has, in a small test program.
+- The BigMoeOnEdge pair for an app: `bigmoe/build.sh`, hashes in `bigmoe/SHA256SUMS`. Library `0bcea1e6…` and server `722e3df4…`: **neither has run on a phone.** Their parts have, in earlier builds: the library without the sine operation (`16c29230…`), the memory limit in a small test program, saving and restoring a chat on the engine before the memory limit.
 - Settings for Qwen3.6-35B-A3B on the NPU: `GGML_HEXAGON_MM_SELECT=2`, `GGML_HEXAGON_FA_SELECT=2`, `GGML_HEXAGON_DMA64=0`.
 
 **Known faults and limits**
@@ -18,9 +18,9 @@ A living file: update it with the work that changes the state. The rules are in 
 - `test-backend-ops` on the phone: SOFTPLUS fails; F32 x F16 multiplications with K=4 failed in earlier runs, cause unknown.
 - Gemma 4 26B with experts is not accurate enough on the NPU. Closed.
 - The memory limits are estimates. A load that has to wait can close other apps' background services, and can now and then be refused by bad luck: Android starts to close apps just above the critical level.
-- The server's library keeps memory mapped on the DSP side when a session stops (`MMAP_CLEANUP=0`). A corrected library would have a new hash that has never run.
+- The server's library keeps memory mapped on the DSP side when a session stops (`MMAP_CLEANUP=0`). Ending the server's process is the safe way to free the NPU.
 
-**Open, without a phone:** report the LLVM fault upstream (the owner decides). **Open, with a phone:** the server with a real model and its memory use; a load of 9 GB from 4 to 5 GB free, and whether the loading app survives; the 16 new libraries; YuE2 with the new library and the changed shutdown.
+**Open, without a phone:** report the LLVM fault upstream (the owner decides). **Open, with a phone:** the new pair with a real model: chat, save, a song with the same library, restore, same answer, and the memory in between; a load of 9 GB from 4 to 5 GB free, and whether the loading app survives; the 16 new libraries; YuE2 with the new library and the changed shutdown.
 
 **Build and test on GitHub**
 
@@ -41,7 +41,7 @@ Neither publishes anything, uploads a library or uses a secret. **A change to `s
 | `v0.1.1` | `4a57314` | Wrong results for some weight types on ggml's default route: set `GGML_HEXAGON_MM_SELECT=2` |
 | `v0.1.0` | `90176fa` | `build-llvm.sh` names a toolchain address that never existed. Same runtime. Left as it is; tags are not moved |
 
-Everything since `v0.1.2` is unreleased: the BigMoeOnEdge pair, the session corrections and the memory limit.
+Everything since `v0.1.2` is unreleased: the BigMoeOnEdge pair, the session corrections, the memory limit, and saving and restoring a chat.
 
 Source only, no compiled libraries. Bestagon was extracted from [YuE2-Android](https://github.com/lodlock/YuE2-Android), its first user; the history before the extraction is in that project's `AGENT_HANDOFF.md`, up to round 50.
 
@@ -151,20 +151,30 @@ The faults the review found, one commit per subject, each with a test in `host-t
 - **Detaching and reattaching a buffer** (`ggml-hexagon-host-detach.patch`, the last commit, can be left out): a handle works once, a failed session start loses nothing, weights are refused, and the memory's address stays the same. Whether a phone's driver accepts mapping the same memory in a new session is unknown.
 - Checked in WSL on 27 December, with all four parts: 16 of 16 hashes, isolation, host, stop, lifecycle, sync model, `coh2`, and the host file compiles for Android. Not run on GitHub.
 
+### One pair for chat and music: suspend, memory limit, sine (29 December, PC only)
+
+- `bigmoe/patches/bigmoe-suspend.patch` is version 4 of the experiment below, on top of the memory limit. They do not conflict. Off without `--state-dir`. Use and duties of the app: README.
+- Corrected against version 4: after a failed restore a new chat can be saved again; `expect_tokens` refuses to save a title in place of the chat; a restored file is deleted; the start deletes saved chats that nobody asked to keep; the status page answers during a restore; asking for the capabilities during an answer no longer reads lists that are being changed; a refused restore says whether the NPU is missing.
+- The DSP library takes `validation/ggml-hexagon-sin.patch`, for yue2.cpp built with the same ggml. The operation is the last in the list, no other number moves; interface `d3f07e9e…`.
+- New pair: library `0bcea1e6…`, server `722e3df4…`, two builds with the same result. `16c29230…` and `0c9e1330…` are the pair of commit `a0b8912`.
+- PC results: Qwen3.5 4B restored equals uninterrupted in 1,068 tokens with their log-probability bits, up to 12,800 tokens of chat. All 75 tests of the engine pass, as without the patch. With a simulated NPU: unloading gives back all model memory, one small buffer and the session stay until the process ends; with too little memory the chat file stays and restores later.
+- Reported from the phone on 28 December, version 4 with the old library: equal tokens and log-probabilities at 2,500 and 12,500 tokens, visible answers; three rounds with YuE2 in between; a killed save leaves the good file intact.
+- Known: the file does not contain a stopped answer; the server does not check that the hashes it is given are true; speculation and the memory-file mode of the patch are untested and not offered; Linux and Android only.
+
 ### Suspendable BigMoE engine: reviewed on 28 December (PC only)
 
 A private experiment saves a chat to a file, closes the engine and restores it. Verdict: take after changes; not merged. On the PC with a real Qwen3.5 4B the restored chat equals the uninterrupted one in all 768 tokens and log-probability bits. On the phone this is not proven, and it needs `GGML_HEXAGON_FA_SELECT=2`. Main faults: a stopped answer is missing from the file while the save reports success, free file paths, left-over temporary files with chat content. The review is private, in `.local/bigmoe-suspend`.
 
 Version 4 checked the same day (PC only): the four main faults are solved on the engine side, and a chat of 12,448 tokens also continues exactly. Verdict: ready to be built into the app switched off, not for a release. The phone test must be repeated with visible answers; its answers were empty text. Open: after a failed restore the server refuses saves until a good restore or a new load. Not merged.
 
-### NPU memory limit and window: on the local branch `npu-memory-limit`, two short phone checks without a model (28 December)
+### NPU memory limit and window: two short phone checks without a model (28 December)
 
 - **Limit:** refused at once is only what the phone can never hold (all memory less a quarter for Android, at least 2 GiB). What is merely not free now is waited for: small pieces make Android close background apps, as many as needed, and it ends before less than a twentieth of the memory is free or when nothing comes back for 10 seconds. A tenth stays free afterwards. All shares are estimates. Callers can only make it stricter.
 - **Questions for programs:** `ggml_backend_hexagon_memory_fits` (no, now, after closing apps) and `_memory_state` (figures and the reason of the last refusal).
 - **Window** (what one session can have mapped at a time, 3,200 MiB assumed): only a warning, not a limit for the sum. As a limit it would refuse setups that have run: Qwen3.5 4B Q4_0 wholly on the NPU holds 3,626 MiB with `DMA64=0`, and YuE2's command-line program at full context has 5,376 MB of KV. That is its worst case; the app sizes the cache to the song.
 - **Measuring** the window on the device, within the memory limit and with a time limit; the result is a line of text that a program keeps and hands in again (`GGML_HEXAGON_VMEM_RECORD`). `GGML_HEXAGON_VMEM` can no longer raise the window.
 - BigMoE server: becomes `0c9e1330…` (built twice, same result), with `GET /api/npu-memory` and `--measure-npu-window`. No DSP library changes.
-- All desktop tests pass. Not merged into `main`, not pushed.
+- All desktop tests pass. In `main` since `a0b8912`. Both GitHub runs of that commit passed: the [desktop tests](https://github.com/lodlock/Bestagon/actions/runs/52451274437) and the [16 hashes with isolation and the engine pair](https://github.com/lodlock/Bestagon/actions/runs/52451274458), the first build of the pair there.
 - **First phone check (28 December, one SM8850 phone, server `e5ef3379…`, library `16c29230…`, `DMA64=0`, no model):** the driver maps 3,072 MiB and refuses 256 MiB more, twice the same; the assumed 3,200 MiB lies between. The record says 2,816, one step less on purpose, and the server accepts it. All memory came back.
 - **Fixed after that check:** measuring gave up when a 1 GiB piece did not fit in free memory (5.7 GB free: no value). It now goes on with 256 and 64 MiB; if memory still ends first, the record says `kind=at_least`, which cannot be handed in.
 - **Also fixed:** the wait stopped adding pressure once it held the size of the buffer. An Android that stops closing apps below the reserve would then always have led to a refusal. Found with a simulated phone.

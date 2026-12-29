@@ -108,11 +108,22 @@ bash bigmoe/build.sh ~/bestagon-tools out/bigmoe
 The output is `libbestagon-bigmoe-server.so` (a program, named so that Android installs it), `libbestagon-bigmoe-htp-v81.so`, `manifest.json`, `SHA256SUMS` and the licences. The script fails if the hashes differ from `bigmoe/SHA256SUMS`.
 The two files belong together and to nothing else. The memory limit above is in the server too: it asks with its whole plan for the NPU before the first buffer and says in the load error what it needed and what is possible.
 `GET /api/npu-memory` gives the figures at any time (`used`, `now`, `most`, `window` in bytes, `window_measured`, `last_refusal`), before a model is loaded too. With `?bytes=N` it also says whether N more fit: `now`, `after_closing_apps` or `no`. `--measure-npu-window` as the only argument measures the window, prints the record and ends; the exit code is 0 if it was measured. With little free memory the record can say `kind=at_least`: the window is that large or larger. It cannot be handed in. Start the server with `GGML_HEXAGON_DMA64=0`, and with `ADSP_LIBRARY_PATH` set to the folder of the library. It needs an armv8.7 processor with i8mm.
+The library also has the sine operation of YuE2 (`validation/ggml-hexagon-sin.patch`), so that a yue2.cpp built with the same ggml and the same patch can use it. No operation of the chat engine changes its number.
+
+**Saving a chat and restoring it** (off unless the server is started with `--state-dir FOLDER`): `POST /api/session/suspend` writes the chat in memory to a file and unloads the model, `POST /api/session/resume` reads it back after the model was loaded again with the same settings.
+
+- Both take `name`, `model_sha256` and `dsp_lib_sha256`. The server compares the two hashes with those in the file, not with the model and the library: pass the real ones. Also pass the hash of the server as `llama_commit`; it is the only thing that tells two servers apart.
+- For suspend, `expect_tokens` is `total_tokens` of the chat's last answer: if something else is in memory, a title for instance, it is refused with 409 and `other_chat`. `max_ctx_checkpoints: 2` keeps the file small. While an answer is being written it is refused with 409 and `busy`.
+- **End the server after a suspend** if another program needs the NPU. Unloading gives back the model's NPU memory, but the session with the NPU stays open until the process ends.
+- Loading goes through the memory limit as always. If there is no room, the load fails or the engine goes on without the NPU; the restore is then refused and the file stays.
+- **The file holds the chat, readable.** Use a folder that only the app can read, outside backups. A restore deletes the file, unless `keep` is true. At its start the server deletes every saved chat in the folder except the one named with `--state-keep`; other files are not touched.
+- A question whose answer was stopped is not in the file. Any program on the phone that can reach the port can call these routes: set an API key.
+
 If the NPU does not answer for 120 seconds the server ends itself; `GGML_HEXAGON_WAIT_LIMIT` changes that (seconds, 0 = never).
 Unlike upstream, the extra transform (FWHT) for Q6_K, Q8_0 and F8_E4M3 weights is off by default: with it `test-backend-ops` failed for Q6_K and Q8_0 on a phone, without it both passed. `GGML_HEXAGON_MM_FWHT=1` turns it on.
 `GGML_HEXAGON_WEIGHT_REFRESH=1` is for finding faults only: the DSP reads every weight anew in every batch, which is slow. It is off by default.
 
-**The library has run on one SM8850 phone, in these multiplication tests and with one model. This server has not run on a phone.** With that model, a Gemma 4 26B with experts, the engine refused the NPU: it chose the CPU's next token in only 61% of positions.
+**This pair has not run on a phone.** The same library without the sine operation has, on one SM8850 phone, in these multiplication tests and with three models. Saving and restoring ran there too, with an earlier server: Qwen3.6-35B-A3B gave the same tokens and log-probabilities as without a break, at 2,500 and 12,500 tokens. With one model, a Gemma 4 26B with experts, the engine refused the NPU: it chose the CPU's next token in only 61% of positions.
 
 ## Tests
 
