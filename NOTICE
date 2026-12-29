@@ -29,4 +29,4 @@ Copyright (c) 2026 lodlock. MIT License, see LICENSE. Exceptions and third-party
 
 Five function names were first read from the import list of our own SDK-built library, and this was not a clean-room
 effort. That, the other open licensing questions and the source of every declaration are in
-PROVENANCE.md. No clearance is claimed, and no compiled library is offered.
+PROVENANCE.md. No clearance is claimed. The only compiled files offered are those built by bigmoe/, as a prerelease.

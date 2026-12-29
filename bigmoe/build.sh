@@ -51,7 +51,7 @@ for p in $ENGINE; do apply "$p" "$W/engine"; done
 step "DSP library"
 sh "$B/build-runtime.sh" "$W/runtime.a"
 # MMAP_CLEANUP=0: apart from the sine operation this is the library that has run on a phone
-SYNC_EXP=baseline MMAP_CLEANUP=0 ARCH=v81 GGML_DIR=$W/ggml-clean EXTRA_PATCHES=$SIN LATE_PATCHES=$B/patches/ggml-hexagon-open-peek.patch \
+DEPS=1 SYNC_EXP=baseline MMAP_CLEANUP=0 ARCH=v81 GGML_DIR=$W/ggml-clean EXTRA_PATCHES=$SIN LATE_PATCHES=$B/patches/ggml-hexagon-open-peek.patch \
     LIB_PREFIX=$P RUNTIME=$W/runtime.a OUT=$W/dsp sh "$HERE/build-dsp.sh"
 cp "$W/dsp/${P}v81.so" "$OUT/"
 
@@ -65,9 +65,7 @@ cmake -S "$W/engine" -B "$W/server" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$NDK/build/
 "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" -o "$OUT/libbestagon-bigmoe-server.so" "$W/server/bin/bmoe-server"
 
 step "licences and manifest"
-mkdir "$OUT/licenses"; cp "$W/engine/LICENSE" "$OUT/licenses/BigMoeOnEdge-LICENSE"; cp "$W/engine/THIRD_PARTY_LICENSES" "$OUT/licenses/BigMoeOnEdge-THIRD_PARTY_LICENSES"
-cp "$W/llama/LICENSE" "$OUT/licenses/llama.cpp-LICENSE"; cp "$HERE/LICENSE" "$OUT/licenses/Bestagon-LICENSE"; cp "$HERE/NOTICE" "$OUT/licenses/Bestagon-NOTICE"
-cp -r "$HERE/third_party/licenses" "$OUT/licenses/Bestagon-third-party"; cp "$HERE/third_party/fastrpc/LICENSE.txt" "$OUT/licenses/Bestagon-third-party/fastrpc-BSD-3-Clause.txt"
+bash "$B/collect-licenses.sh" "$OUT/licenses" "$W/engine" "$W/llama" "$NDK" "$W/dsp/obj"
 python3 -I - "$W/dsp/manifest.json" "$OUT" "$ENGINE_COMMIT" "$LLAMA_COMMIT" "$NDK_REVISION" "$CMAKE_VERSION" "$LLVM_COMMIT" $HOST $ENGINE <<'PY'
 import hashlib, json, os, sys
 dsp, out, engine, llama, ndk, cmake, llvm = sys.argv[1:8]

@@ -1,7 +1,7 @@
 # Provenance and licences of the SDK-free Hexagon runtime
 
 State: 23 Dec 2026. **This is the developer's own technical review. No lawyer has looked at it, it is not legal clearance, and it does not say that a
-compiled library may be redistributed.** The owner decided to publish the source on this basis, with the open points below stated. The SDK-built libraries of the YuE2 app are a separate matter and not part of this folder.
+compiled library may be redistributed.** The owner decided to publish the source on this basis, with the open points below stated, and on 29 December the compiled files of `bigmoe/` as a prerelease. The SDK-built libraries of the YuE2 app are a separate matter and not part of this folder.
 
 In short:
 - The build reads no Hexagon SDK file, and `host-test/run_isolation_test.sh` checks that.
@@ -37,11 +37,11 @@ They are uncertainties a user should know about, not things that were cleared.
 | 6 | **Were the SDK's tools used properly?** | The SDK compiler was run once to compare the encoding of 29 instruction words, and SDK-built libraries were measured against ours. No output of either is in this folder |
 | 7 | **What does QAIC's licence ask for?** | The message format was worked out from QAIC's sources and re-written by hand. If that counts as derived, the BSD-3-Clause-Clear terms apply. That licence grants no patent rights |
 | 8 | **htp-ops-lib** | A few trivial lines in ggml go back to a repository without a licence file; they reach us under ggml's MIT licence. Section "htp-ops-lib" below |
-| 9 | **picolibc headers** | BSD-style notices, in several variants, inside the headers. Only headers are used, no picolibc code is linked. Whether macros or inline functions from them end up in the library has not been checked. The toolchain package has no licence file for them |
+| 9 | **picolibc headers** | BSD-style notices, in several variants, inside the headers. Only headers are used, no picolibc code is linked. Whether macros or inline functions from them end up in the library has not been checked. The toolchain package has no licence file for them; `bigmoe/collect-licenses.sh` takes their notices from the headers |
 | 10 | **Patents** | Only the Apache-2.0 sources come with a patent grant, and only for their own contributions. Not looked into |
 
-**What follows from them:** only source is published. No compiled DSP library is offered for download; whoever builds one decides about passing it on.
-Compiled libraries would also need the notices of compiler-rt and picolibc (question 9).
+**What follows from them:** up to v0.1.2 only source was published. On 29 December 2026 the owner decided to offer the compiled files of `bigmoe/` as a prerelease, with these points still open. No other compiled DSP library is offered; whoever builds one, or passes the prerelease on, decides that for themselves.
+The archive holds the licence texts of everything the compiler read for the two files, `NOTICE`, and the notices of compiler-rt and of the picolibc headers. Its `licenses/README.txt` says which text belongs to what.
 
 ## Independent confirmation: qvac-fabric
 

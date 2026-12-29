@@ -4,7 +4,7 @@ Builds the Hexagon NPU library of [ggml](https://github.com/ggml-org/ggml) (`ggm
 It also replaces the parts of ggml's Android side that need the SDK.
 
 **Experimental.** The v81 library runs on one phone model, a OnePlus 15 (Snapdragon SM8850). Earlier versions, up to v0.1.1, generated the same tokens and audio there in every cache mode; the library of v0.1.2 has only had a short test, in which some F32 x F16 multiplications still failed. Nothing else has been tried on hardware:
-see [VALIDATION.md](VALIDATION.md). There are no compiled downloads; you build the library yourself.
+see [VALIDATION.md](VALIDATION.md). You build this library yourself; only the [BigMoeOnEdge pair](#bigmoeonedge-server) is offered as a compiled prerelease.
 
 **Up to v0.1.1 the library gives wrong results** for weights in Q4_1, Q5_1, Q4_K, Q5_K, Q6_K and NVFP4, which files named Q4_0 often contain too. The cause was a fault in LLVM, which v0.1.2 corrects in the compiler it builds.
 With an older version set `GGML_HEXAGON_MM_SELECT=2`, ggml's 16-bit route.
@@ -109,6 +109,8 @@ The output is `libbestagon-bigmoe-server.so` (a program, named so that Android i
 The two files belong together and to nothing else. The memory limit above is in the server too: it asks with its whole plan for the NPU before the first buffer and says in the load error what it needed and what is possible.
 `GET /api/npu-memory` gives the figures at any time (`used`, `now`, `most`, `window` in bytes, `window_measured`, `last_refusal`), before a model is loaded too. With `?bytes=N` it also says whether N more fit: `now`, `after_closing_apps` or `no`. `--measure-npu-window` as the only argument measures the window, prints the record and ends; the exit code is 0 if it was measured. With little free memory the record can say `kind=at_least`: the window is that large or larger. It cannot be handed in. Start the server with `GGML_HEXAGON_DMA64=0`, and with `ADSP_LIBRARY_PATH` set to the folder of the library. It needs an armv8.7 processor with i8mm.
 The library also has the sine operation of YuE2 (`validation/ggml-hexagon-sin.patch`), so that a yue2.cpp built with the same ggml and the same patch can use it. It must also have `bigmoe/patches/ggml-hexagon-host-weight-rows.patch`: without it YuE2 made a wrong song on a phone. With it, one song on the same phone began with the notes of the CPU, but took 194 seconds for 10 seconds of music. yue2.cpp reserves memory for its longest song, and the library refreshes all of it at every step; with `--max-seq 4096` the same song took 72 seconds. No operation of the chat engine changes its number.
+
+A version tag from v0.2.0-rc.1 on also gives a prerelease with these files as one archive. GitHub builds it and publishes it only if both hashes are right (`.github/workflows/release.yml`).
 
 **Saving a chat and restoring it** (off unless the server is started with `--state-dir FOLDER`): `POST /api/session/suspend` writes the chat in memory to a file and unloads the model, `POST /api/session/resume` reads it back after the model was loaded again with the same settings.
 

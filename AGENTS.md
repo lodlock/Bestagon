@@ -12,7 +12,7 @@ They apply to any agent or person changing this project, and come from the owner
 - No local paths, user or machine names, device serials, e-mail addresses or other private content in files, commit messages or reports. Use placeholders such as `<repo>`. Scan the staged diff before every commit.
 - No Qualcomm SDK material: headers, generated files, libraries, start-up objects or tool output.
 - No code from geode (AGPL-3.0), translations of it included.
-- No compiled libraries, neither in the repository nor as release downloads.
+- No compiled libraries in the repository. As a release download only the BigMoeOnEdge pair, built and checked by `.github/workflows/release.yml` (the owner's decision, 29 December 2026).
 - `.local/` is private and ignored by Git. Never publish anything from it.
 
 ## Say only what is true

@@ -46,7 +46,7 @@ Neither publishes anything, uploads a library or uses a secret. **A change to `s
 
 Everything since `v0.1.2` is unreleased: the BigMoeOnEdge pair, the session corrections, the memory limit, and saving and restoring a chat.
 
-Source only, no compiled libraries. Bestagon was extracted from [YuE2-Android](https://github.com/lodlock/YuE2-Android), its first user; the history before the extraction is in that project's `AGENT_HANDOFF.md`, up to round 50.
+Source only, apart from the compiled BigMoeOnEdge pair as a prerelease ("Release job"). Bestagon was extracted from [YuE2-Android](https://github.com/lodlock/YuE2-Android), its first user; the history before the extraction is in that project's `AGENT_HANDOFF.md`, up to round 50.
 
 ## Checks
 
@@ -177,6 +177,15 @@ Qwen3.6-35B-A3B, 16,384 tokens of context, `MM_SELECT=2`, `FA_SELECT=2`, `DMA64=
 - **On the phone** (29 December, the same SM8850 phone, model, request and seeds as before; yue2.cpp's `yue-synth` with the corrected ggml, library `0bcea1e6…`): the first 28 of 250 music tokens equal the CPU's (before: 0; older library: 5), then the songs part, as with the older library. 219 different values; the CPU has 230, the wrong song had 73. One run, not listened to by the agent.
 - **Speed there:** 194 s for 10 seconds of music, 718 ms per token step (before the correction 613, older library 333). Lowest free memory 1.29 GB, battery at most 26.4 °C, the stop rule was not needed. Android closed about a dozen background processes and restarted two; the app in use kept running.
 - Server `723511a2…`, two builds with the same result; library unchanged. All engine tests and the checks of `AGENTS.md` pass.
+
+### Release job for the pair (29 December, tested on the PC, not yet run on GitHub)
+
+- `.github/workflows/release.yml`: a tag `v*` builds the pair from the tagged commit with `bigmoe/build.sh`, which fails on any hash other than those of `bigmoe/SHA256SUMS`. `bigmoe/pack-release.sh` checks again, refuses missing and extra files and a missing licence, and makes `bestagon-bigmoe-arm64-v8a.tar.gz` (the same files always give the same archive with the same gzip), its `.sha256` and the notes from `bigmoe/release-notes.md`.
+- Only the job `publish` may write to the repository, and it runs only for a tag. It always makes a prerelease and fails if the version has a release already; a correction gets a new version. Actions are pinned by commit, no secret apart from GitHub's own token.
+- **Test without a tag:** pushing a branch with a change to one of the files under `paths` builds and packs, and keeps the result for 7 days as an artifact of the run. Starting it by hand works only once the file is on `main`.
+- **Owner's decision, 29 December:** compiled releases are allowed for this pair only, knowing that the open points of `PROVENANCE.md` remain and no lawyer has reviewed them. The tag needs a separate yes.
+- **Licences:** checked against the list of files the compiler read. Missing before and now in the archive: xxHash, rotate-bits, the other authors of json.hpp, code adapted from Pillow, YaRN, Arm Optimized Routines and ggllm.cpp, the NDK's C++ runtime and start-up code, compiler-rt, and the notices of the picolibc headers. `bigmoe/collect-licenses.sh` collects them, `licenses/README.txt` in the archive explains them. An update of the engine or of llama.cpp needs this check again.
+- The two engine files are those of `75d97ed`. After the server has run on a phone, change the notes; to publish a full release, change `--prerelease` too.
 
 ### Why the song is slow (29 December, counted on the PC, confirmed on the phone)
 
