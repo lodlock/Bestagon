@@ -1,10 +1,16 @@
 # Bestagon
 
-Builds the Hexagon NPU library of [ggml](https://github.com/ggml-org/ggml) (`ggml-hexagon`) for Snapdragon phones **without the Qualcomm Hexagon SDK**, using upstream LLVM.
-It also replaces the parts of ggml's Android side that need the SDK.
+Bestagon is an SDK-free engine for Hexagon chipsets. It builds without the Hexagon SDK and includes no SDK file. The licence texts are included, and [PROVENANCE.md](PROVENANCE.md) shows where each part comes from.
 
-**Experimental.** The v81 library runs on one phone model, a OnePlus 15 (Snapdragon SM8850). Earlier versions, up to v0.1.1, generated the same tokens and audio there in every cache mode; the library of v0.1.2 has only had a short test, in which some F32 x F16 multiplications still failed. Nothing else has been tried on hardware:
-see [VALIDATION.md](VALIDATION.md). You build this library yourself; only the [BigMoeOnEdge pair](#bigmoeonedge-server) is offered as a compiled prerelease.
+It makes the Hexagon NPU library of [ggml](https://github.com/ggml-org/ggml) (`ggml-hexagon`) for Snapdragon phones with upstream LLVM, and replaces the parts of ggml's Android side that need the SDK.
+
+**Tested on one phone:** a OnePlus 15 (Snapdragon SM8850, Hexagon v81). Experimental.
+
+- **Library, up to v0.1.1:** the same tokens and audio in every cache mode. **v0.1.2:** a short test, in which some F32 x F16 multiplications still failed. The newer default build has not run on a phone.
+- **[BigMoeOnEdge pair](#bigmoeonedge-server), v0.2.0-rc.1:** its library ran with chat, saving and restoring a chat, and one 10-second song. Its server file has not run on a phone.
+- **Not tested:** any other phone or Hexagon version. The v79 library is built only.
+
+Details: [VALIDATION.md](VALIDATION.md). The pair is offered as a compiled prerelease; you build the other libraries yourself.
 
 **Up to v0.1.1 the library gives wrong results** for weights in Q4_1, Q5_1, Q4_K, Q5_K, Q6_K and NVFP4, which files named Q4_0 often contain too. The cause was a fault in LLVM, which v0.1.2 corrects in the compiler it builds.
 With an older version set `GGML_HEXAGON_MM_SELECT=2`, ggml's 16-bit route.
@@ -136,7 +142,6 @@ The other parts of `run_sync_test.sh` need [yue2.cpp](https://github.com/Serveur
 
 MIT, except for `probe/yhx_hmx_v2_power.h` and `probe/yhx_hmx_v2_skel.c` (Apache-2.0), `patches/llvm-hexagon-qfp-restore.patch` (Apache-2.0 with LLVM exception) and the headers in `third_party/fastrpc` (BSD-3-Clause). Notices: [NOTICE](NOTICE).
 
-No SDK file is included or read. **This is not a clean-room project, and no lawyer has reviewed it.** Where each declaration comes from, and what remains uncertain, is in [PROVENANCE.md](PROVENANCE.md).
-Read it before you pass on a compiled library.
+The build reads no SDK file, and `host-test/run_isolation_test.sh` checks that. Where each declaration comes from is in [PROVENANCE.md](PROVENANCE.md).
 
 Bestagon was extracted from [YuE2-Android](https://github.com/lodlock/YuE2-Android), its first user. Names such as `yhx_` and `tools/hexagon-open` in the sources come from there.

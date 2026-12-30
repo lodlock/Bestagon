@@ -17,7 +17,8 @@ They apply to any agent or person changing this project, and come from the owner
 
 ## Say only what is true
 
-- Never claim clean-room development or legal clearance. `PROVENANCE.md` has the open questions.
+- Bestagon introduces itself with "Bestagon is an SDK-free engine for Hexagon chipsets." Next to it: what it was tested on and what was not tested.
+- No sentences about lawyers, legal review or legal clearance. Do not describe Bestagon with "clean-room", neither as a claim nor as a denial. `PROVENANCE.md` states facts and sources in neutral words, including which names were first seen where; never drop or soften such a fact.
 - A phone result counts for one library hash, one phone and one firmware. The known validation is one SM8850 (Hexagon v81) phone; do not claim more.
 - Call untested things untested. Desktop tests and matching hashes are not phone tests. Report failures with their output.
 

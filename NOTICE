@@ -27,6 +27,5 @@ Copyright (c) 2026 lodlock. MIT License, see LICENSE. Exceptions and third-party
 - picolibc C library headers from the LLVM 23.1.6 toolchain of qualcomm/toolchain_for_hexagon are read when the library is built (BSD-style
   notices in each header); no picolibc code is linked.
 
-Five function names were first read from the import list of our own SDK-built library, and this was not a clean-room
-effort. That, the other open licensing questions and the source of every declaration are in
-PROVENANCE.md. No clearance is claimed. The only compiled files offered are those built by bigmoe/, as a prerelease.
+Five function names were first read from the import list of our own SDK-built library and were later found in an open project.
+PROVENANCE.md has the source of every declaration.

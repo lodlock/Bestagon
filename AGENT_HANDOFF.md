@@ -40,11 +40,12 @@ Neither publishes anything, uploads a library or uses a secret. **A change to `s
 
 | Tag | Commit | |
 |---|---|---|
-| `v0.1.2` | `534a9d7` | The latest, 23 December. The LLVM correction: `build-llvm.sh` applies `patches/llvm-hexagon-qfp-restore.patch`, `build-dsp.sh` refuses a compiler without it, all 16 hashes are new |
+| `v0.2.0-rc.1` | `308ce7a` | Prerelease of 29 December, on `suspend-sine`: the BigMoeOnEdge pair, compiled, as one archive. Its server has not run on a phone. `main` does not have it yet |
+| `v0.1.2` | `534a9d7` | The latest full release, 23 December. The LLVM correction: `build-llvm.sh` applies `patches/llvm-hexagon-qfp-restore.patch`, `build-dsp.sh` refuses a compiler without it, all 16 hashes are new |
 | `v0.1.1` | `4a57314` | Wrong results for some weight types on ggml's default route: set `GGML_HEXAGON_MM_SELECT=2` |
 | `v0.1.0` | `90176fa` | `build-llvm.sh` names a toolchain address that never existed. Same runtime. Left as it is; tags are not moved |
 
-Everything since `v0.1.2` is unreleased: the BigMoeOnEdge pair, the session corrections, the memory limit, and saving and restoring a chat.
+Everything since `v0.1.2` is released only as the prerelease `v0.2.0-rc.1`: the BigMoeOnEdge pair, the session corrections, the memory limit, and saving and restoring a chat.
 
 Source only, apart from the compiled BigMoeOnEdge pair as a prerelease ("Release job"). Bestagon was extracted from [YuE2-Android](https://github.com/lodlock/YuE2-Android), its first user; the history before the extraction is in that project's `AGENT_HANDOFF.md`, up to round 50.
 
@@ -67,7 +68,7 @@ For `v0.1.2` all four GitHub runs passed (`main` and tag; desktop tests and the 
 
 ## Offline kit
 
-`.local/offline-kit` (private, ignored by Git, not in a clone) holds `v0.1.2` (with its tag) and what is needed to build and check it without network: `setup.sh`, `check.sh`, `build-compiler.sh`. Its ready-made compiler and `build-compiler.sh` have the LLVM correction.
+`.local/offline-kit` (private, ignored by Git, not in a clone) holds `main`, `suspend-sine` and all tags to `v0.2.0-rc.1` (refreshed 29 December), and what is needed to build and check it without network: `setup.sh`, `check.sh`, `build-compiler.sh`. Its ready-made compiler and `build-compiler.sh` have the LLVM correction.
 Tested on 23 December with the network cut off, on an Ubuntu 24.04 in WSL: the compiler of `v0.1.1` is refused; all 8 checks of `check.sh` pass, 16 of 16 hashes among them; the compiler built from the kit's source has the same clang, byte for byte, and gives the same 16 hashes. The installation of the kit's Ubuntu packages was not repeated; they did not change.
 One run of `sync-1` there failed with "no overlap". The test, not the library: `test_sync_race.c` needs two threads inside a batch at the same moment, and left that to chance. On an overloaded computer 44 of 669 runs failed, on an idle one 0 of 297. Now the threads wait for each other at 6 of 3000 rounds: 0 of 455 overloaded runs failed, none of 124 on one processor, and a planted data race is still found.
 After a release, refresh `Bestagon.bundle` and `SHA256SUMS`, and the compiler if `toolchain.env` or its patch changed. Never publish the kit: it contains third-party packages with their own terms.
@@ -178,12 +179,15 @@ Qwen3.6-35B-A3B, 16,384 tokens of context, `MM_SELECT=2`, `FA_SELECT=2`, `DMA64=
 - **Speed there:** 194 s for 10 seconds of music, 718 ms per token step (before the correction 613, older library 333). Lowest free memory 1.29 GB, battery at most 26.4 °C, the stop rule was not needed. Android closed about a dozen background processes and restarted two; the app in use kept running.
 - Server `723511a2…`, two builds with the same result; library unchanged. All engine tests and the checks of `AGENTS.md` pass.
 
-### Release job for the pair (29 December, tested on the PC, not yet run on GitHub)
+### Release job for the pair (29 December)
 
 - `.github/workflows/release.yml`: a tag `v*` builds the pair from the tagged commit with `bigmoe/build.sh`, which fails on any hash other than those of `bigmoe/SHA256SUMS`. `bigmoe/pack-release.sh` checks again, refuses missing and extra files and a missing licence, and makes `bestagon-bigmoe-arm64-v8a.tar.gz` (the same files always give the same archive with the same gzip), its `.sha256` and the notes from `bigmoe/release-notes.md`.
 - Only the job `publish` may write to the repository, and it runs only for a tag. It always makes a prerelease and fails if the version has a release already; a correction gets a new version. Actions are pinned by commit, no secret apart from GitHub's own token.
 - **Test without a tag:** pushing a branch with a change to one of the files under `paths` builds and packs, and keeps the result for 7 days as an artifact of the run. Starting it by hand works only once the file is on `main`.
-- **Owner's decision, 29 December:** compiled releases are allowed for this pair only, knowing that the open points of `PROVENANCE.md` remain and no lawyer has reviewed them. The tag needs a separate yes.
+- **Test run on GitHub at `308ce7a`:** passed in 7 minutes with the cached compiler; its archive is the same as the one built on the PC, `49ea71753f2c…`. The job `publish` was skipped as intended.
+- **Published:** the tag `v0.2.0-rc.1` made the [prerelease](https://github.com/lodlock/Bestagon/releases/tag/v0.2.0-rc.1) with the same archive. Downloaded without signing in and compared: equal to the one built on the PC.
+- **Owner's decision, 29 December:** compiled releases are allowed for this pair only. Each tag needs its own yes.
+- **Wording, owner's decision, 29 December:** how Bestagon introduces itself is in `AGENTS.md`. The archive of `v0.2.0-rc.1` still has the older `NOTICE` and `licenses/README.txt`; the next version has the new ones.
 - **Licences:** checked against the list of files the compiler read. Missing before and now in the archive: xxHash, rotate-bits, the other authors of json.hpp, code adapted from Pillow, YaRN, Arm Optimized Routines and ggllm.cpp, the NDK's C++ runtime and start-up code, compiler-rt, and the notices of the picolibc headers. `bigmoe/collect-licenses.sh` collects them, `licenses/README.txt` in the archive explains them. An update of the engine or of llama.cpp needs this check again.
 - The two engine files are those of `75d97ed`. After the server has run on a phone, change the notes; to publish a full release, change `--prerelease` too.
 

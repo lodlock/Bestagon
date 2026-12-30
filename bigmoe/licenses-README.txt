@@ -1,5 +1,4 @@
 What is in the two files, and which text in this folder belongs to it. Made from the list of files that the compiler read.
-This is the developer's own list. No lawyer has reviewed it.
 
 libbestagon-bigmoe-server.so
   BigMoeOnEdge, changed (what was changed: ../manifest.json, "server")    BigMoeOnEdge-LICENSE (Apache-2.0)
@@ -23,9 +22,4 @@ both
   fastrpc headers; declarations after Halide, tinygrad, lightforge-hvx,    Bestagon-third-party/
   freesched and QAIC
 
-Open (more in PROVENANCE.md of Bestagon):
-  - Whether earlier contact with Qualcomm's SDK matters, and whether freesched, Halide and lightforge-hvx could publish what they did.
-  - What QAIC's licence asks for, and patents.
-  - A few lines of ggml go back to htp-ops-lib, which had no licence file when it was read. They reach us under ggml's MIT licence.
-  - Whether a macro or small inline function of picolibc is in the library was not checked. Its notices are here in case it is.
-  - BigMoeOnEdge's bckp_v1 is marked MIT but names no copyright holder.
+Where each declaration comes from: PROVENANCE.md of Bestagon.
